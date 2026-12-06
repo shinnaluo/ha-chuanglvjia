@@ -3,16 +3,12 @@ from __future__ import annotations
 
 from homeassistant.components.number import NumberEntity, NumberMode
 from homeassistant.const import EntityCategory
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import ChuanglvjiaConfigEntry
-from .const import (
-    STRONG_GEAR_MINUTES,
-    minutes_to_gear,
-    parse_device_time,
-)
-from .entity import ChuanglvjiaDeviceEntity
+from .const import STRONG_GEAR_MINUTES, strong_payload
+from .entity import ChuanglvjiaDeviceEntity, async_setup_dynamic_entities
 
 
 async def async_setup_entry(
@@ -21,21 +17,12 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     coordinator = entry.runtime_data.data_coordinator
-    known: set[str] = set()
-
-    @callback
-    def _add_new() -> None:
-        new = [
-            ChuanglvjiaGearNumber(coordinator, code)
-            for code in (coordinator.data or {})
-            if code not in known
-        ]
-        if new:
-            known.update(e.device_code for e in new)
-            async_add_entities(new)
-
-    _add_new()
-    entry.async_on_unload(coordinator.async_add_listener(_add_new))
+    async_setup_dynamic_entities(
+        entry,
+        coordinator,
+        async_add_entities,
+        lambda code: [ChuanglvjiaGearNumber(coordinator, code)],
+    )
 
 
 class ChuanglvjiaGearNumber(ChuanglvjiaDeviceEntity, NumberEntity):
@@ -55,22 +42,12 @@ class ChuanglvjiaGearNumber(ChuanglvjiaDeviceEntity, NumberEntity):
 
     @property
     def native_value(self) -> int | None:
-        mode = self._device_config.get("workMode")
-        try:
-            if int(mode) != 2:
-                return None
-        except (TypeError, ValueError):
-            return None
-        return minutes_to_gear(parse_device_time(self._device_config.get("time")))
+        return self.gear
 
     async def async_set_native_value(self, value: float) -> None:
-        gear = int(value)
-        minutes = STRONG_GEAR_MINUTES.get(gear)
+        minutes = STRONG_GEAR_MINUTES.get(int(value))
         if minutes is None:
             return
         await self.async_send_command(
-            action="设置强效档位",
-            workMode=2,
-            time=minutes,
-            workModeStatus=3,
+            action="设置强效档位", **strong_payload(minutes)
         )

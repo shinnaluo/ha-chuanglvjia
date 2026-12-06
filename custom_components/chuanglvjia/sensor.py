@@ -9,7 +9,7 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.const import CONCENTRATION_MICROGRAMS_PER_CUBIC_METER, EntityCategory
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import ChuanglvjiaConfigEntry
@@ -25,11 +25,12 @@ from .const import (
     ATTR_WORK_STATUS,
     DEFAULT_BEMFA_COMPAT,
     OPT_BEMFA_COMPAT,
+    STRONG_WORK_MODE,
     WORK_MODES,
-    minutes_to_gear,
-    parse_device_time,
+    as_bool,
+    as_int,
 )
-from .entity import ChuanglvjiaDeviceEntity
+from .entity import ChuanglvjiaDeviceEntity, async_setup_dynamic_entities
 
 
 async def async_setup_entry(
@@ -39,21 +40,15 @@ async def async_setup_entry(
 ) -> None:
     coordinator = entry.runtime_data.data_coordinator
     bemfa_compat = entry.options.get(OPT_BEMFA_COMPAT, DEFAULT_BEMFA_COMPAT)
-    known: set[str] = set()
-
-    @callback
-    def _add_new() -> None:
-        new: list[SensorEntity] = []
-        for code in (coordinator.data or {}):
-            if code not in known:
-                new.append(ChuanglvjiaStatusSensor(coordinator, code))
-                new.append(ChuanglvjiaHchoSensor(coordinator, code, bemfa_compat))
-        if new:
-            known.update(e.device_code for e in new)
-            async_add_entities(new)
-
-    _add_new()
-    entry.async_on_unload(coordinator.async_add_listener(_add_new))
+    async_setup_dynamic_entities(
+        entry,
+        coordinator,
+        async_add_entities,
+        lambda code: [
+            ChuanglvjiaStatusSensor(coordinator, code),
+            ChuanglvjiaHchoSensor(coordinator, code, bemfa_compat),
+        ],
+    )
 
 
 class ChuanglvjiaStatusSensor(ChuanglvjiaDeviceEntity, SensorEntity):
@@ -68,32 +63,27 @@ class ChuanglvjiaStatusSensor(ChuanglvjiaDeviceEntity, SensorEntity):
         status = self._device_status
         if not status:
             return None
-        open_val = status.get("openStatusVal") or (
-            "开机" if status.get("openStatus") == 1 else "关机"
-        )
-        if status.get("openStatus") != 1:
+        open_flag = as_bool(status.get("openStatus"))
+        open_val = status.get("openStatusVal") or ("开机" if open_flag else "关机")
+        if open_flag is not True:
             return open_val
-        try:
-            mode = int(self._device_config.get("workMode"))
-        except (TypeError, ValueError):
-            mode = None
+
         extras = []
-        work_status = status.get("workStatus")
+        work_status = as_int(status.get("workStatus"))
         if work_status == 1:
             extras.append("运行中")
         elif work_status == 0:
             extras.append("待机")
-        mode_status = status.get("workModeStatus")
-        if mode_status == 3:
+        if as_int(status.get("workModeStatus")) == 3:
             extras.append("定时中")
         suffix = f"（{'、'.join(extras)}）" if extras else ""
+
         mode_part = ""
+        mode = self.work_mode
         if mode in WORK_MODES:
             mode_part = f" {WORK_MODES[mode]}"
-            if mode == 2:
-                gear = minutes_to_gear(parse_device_time(self._device_config.get("time")))
-                if gear:
-                    mode_part = f" 强效{gear}档"
+            if mode == STRONG_WORK_MODE and self.gear:
+                mode_part = f" 强效{self.gear}档"
         return f"{open_val}{mode_part}{suffix}"
 
     @property
@@ -101,7 +91,7 @@ class ChuanglvjiaStatusSensor(ChuanglvjiaDeviceEntity, SensorEntity):
         dev = self._device
         status = self._device_status
         return {
-            "workMode": self._device_config.get("workMode"),
+            "workMode": self.work_mode,
             "time": self._device_config.get("time"),
             ATTR_WORK_MODE_STATUS: status.get("workModeStatus"),
             ATTR_WORK_STATUS: status.get("workStatus"),

@@ -4,12 +4,12 @@ from __future__ import annotations
 from typing import Any
 
 from homeassistant.components.switch import SwitchEntity
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import ChuanglvjiaConfigEntry
-from .const import POWER_OFF_PAYLOAD
-from .entity import ChuanglvjiaDeviceEntity
+from .const import POWER_OFF_PAYLOAD, as_bool
+from .entity import ChuanglvjiaDeviceEntity, async_setup_dynamic_entities
 
 
 async def async_setup_entry(
@@ -19,26 +19,16 @@ async def async_setup_entry(
 ) -> None:
     """按协调器中的设备动态添加。"""
     coordinator = entry.runtime_data.data_coordinator
-    known: set[str] = set()
-
-    @callback
-    def _add_new() -> None:
-        new = [
-            cls(coordinator, code)
-            for code in (coordinator.data or {})
-            if code not in known
-            for cls in (
-                ChuanglvjiaPowerSwitch,
-                ChuanglvjiaChildLockSwitch,
-                ChuanglvjiaSleepSwitch,
-            )
-        ]
-        if new:
-            known.update(e.device_code for e in new)
-            async_add_entities(new)
-
-    _add_new()
-    entry.async_on_unload(coordinator.async_add_listener(_add_new))
+    async_setup_dynamic_entities(
+        entry,
+        coordinator,
+        async_add_entities,
+        lambda code: [
+            ChuanglvjiaPowerSwitch(coordinator, code),
+            ChuanglvjiaChildLockSwitch(coordinator, code),
+            ChuanglvjiaSleepSwitch(coordinator, code),
+        ],
+    )
 
 
 class ChuanglvjiaPowerSwitch(ChuanglvjiaDeviceEntity, SwitchEntity):
@@ -52,7 +42,7 @@ class ChuanglvjiaPowerSwitch(ChuanglvjiaDeviceEntity, SwitchEntity):
         status = self._device_status
         if not status:
             return None
-        return status.get("openStatus") == 1
+        return as_bool(status.get("openStatus"))
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         await self.async_send_command(action="开机", openStatus=1)
@@ -72,7 +62,7 @@ class ChuanglvjiaChildLockSwitch(ChuanglvjiaDeviceEntity, SwitchEntity):
         status = self._device_status
         if not status:
             return None
-        return status.get("childrenLockStatus") == 1
+        return as_bool(status.get("childrenLockStatus"))
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         await self.async_send_command(action="开启童锁", childrenLockStatus=1)
@@ -91,7 +81,7 @@ class ChuanglvjiaSleepSwitch(ChuanglvjiaDeviceEntity, SwitchEntity):
     def is_on(self) -> bool | None:
         if not self._device:
             return None
-        return self._device.get("sleepMode") == 1
+        return as_bool(self._device.get("sleepMode"))
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         await self.async_send_command(action="开启睡眠模式", sleepMode=1)

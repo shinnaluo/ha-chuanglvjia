@@ -4,17 +4,18 @@ from __future__ import annotations
 from typing import Any
 
 from homeassistant.components.fan import FanEntity, FanEntityFeature
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import ChuanglvjiaConfigEntry
 from .const import (
     MODE_SEND_PAYLOADS,
     STRONG_GEAR_MINUTES,
-    minutes_to_gear,
-    parse_device_time,
+    STRONG_WORK_MODE,
+    as_bool,
+    strong_payload,
 )
-from .entity import ChuanglvjiaDeviceEntity
+from .entity import ChuanglvjiaDeviceEntity, async_setup_dynamic_entities
 
 
 async def async_setup_entry(
@@ -23,28 +24,18 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     coordinator = entry.runtime_data.data_coordinator
-    known: set[str] = set()
-
-    @callback
-    def _add_new() -> None:
-        new = [
-            ChuanglvjiaStrongFan(coordinator, code)
-            for code in (coordinator.data or {})
-            if code not in known
-        ]
-        if new:
-            known.update(e.device_code for e in new)
-            async_add_entities(new)
-
-    _add_new()
-    entry.async_on_unload(coordinator.async_add_listener(_add_new))
+    async_setup_dynamic_entities(
+        entry,
+        coordinator,
+        async_add_entities,
+        lambda code: [ChuanglvjiaStrongFan(coordinator, code)],
+    )
 
 
 def _gear_from_percentage(percentage: int | None) -> int | None:
     if percentage is None or percentage <= 0:
         return None
-    gear = round(percentage / 25)
-    return max(1, min(4, gear))
+    return max(1, min(4, round(percentage / 25)))
 
 
 class ChuanglvjiaStrongFan(ChuanglvjiaDeviceEntity, FanEntity):
@@ -60,31 +51,20 @@ class ChuanglvjiaStrongFan(ChuanglvjiaDeviceEntity, FanEntity):
     entity_key = "strong_fan"
 
     @property
-    def _current_gear(self) -> int | None:
-        mode = self._device_config.get("workMode")
-        try:
-            if int(mode) != 2:
-                return None
-        except (TypeError, ValueError):
-            return None
-        return minutes_to_gear(parse_device_time(self._device_config.get("time")))
-
-    @property
     def is_on(self) -> bool | None:
         if not self._device:
             return None
-        try:
-            mode = int(self._device_config.get("workMode"))
-        except (TypeError, ValueError):
+        open_status = as_bool(self._device_status.get("openStatus"))
+        mode = self.work_mode
+        if open_status is None or mode is None:
             return None
-        open_status = self._device_status.get("openStatus")
-        return open_status == 1 and mode == 2
+        return open_status and mode == STRONG_WORK_MODE
 
     @property
     def percentage(self) -> int | None:
         if not self.is_on:
             return 0
-        gear = self._current_gear
+        gear = self.gear
         return gear * 25 if gear else None
 
     async def async_turn_on(
@@ -95,8 +75,7 @@ class ChuanglvjiaStrongFan(ChuanglvjiaDeviceEntity, FanEntity):
     ) -> None:
         pct = kwargs.get("percentage", percentage)
         # 未指定档位时默认 4 档
-        gear = _gear_from_percentage(pct) or 4
-        await self._send_strong(gear)
+        await self._send_strong(_gear_from_percentage(pct) or 4)
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         await self.async_send_command(action="退出强效模式", **MODE_SEND_PAYLOADS[0])
@@ -111,12 +90,8 @@ class ChuanglvjiaStrongFan(ChuanglvjiaDeviceEntity, FanEntity):
         await self._send_strong(gear)
 
     async def _send_strong(self, gear: int) -> None:
-        minutes = STRONG_GEAR_MINUTES[gear]
-        payload: dict[str, Any] = {
-            "workMode": 2,
-            "time": minutes,
-            "workModeStatus": 3,
-        }
-        if self._device_status.get("openStatus") != 1:
+        payload = strong_payload(STRONG_GEAR_MINUTES[gear])
+        # 关机状态下切强效要先开机，否则云端只改模式不开机
+        if as_bool(self._device_status.get("openStatus")) is not True:
             payload["openStatus"] = 1
         await self.async_send_command(action="切换强效模式", **payload)

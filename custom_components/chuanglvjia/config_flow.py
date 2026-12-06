@@ -45,8 +45,14 @@ USER_SCHEMA = vol.Schema(
 )
 
 
-async def validate_login(hass: HomeAssistant, data: dict[str, Any]) -> list[dict[str, Any]]:
-    """尝试登录并拉取设备列表，返回设备。"""
+async def validate_login(
+    hass: HomeAssistant, data: dict[str, Any]
+) -> tuple[str | None, list[dict[str, Any]]]:
+    """尝试登录并拉取设备列表，返回 (token, 设备列表)。
+
+    不往 data 里塞 token：user_input 是 HA 传进来的表单字典，
+    原地修改属于隐式副作用，改起来容易踩坑。
+    """
     session = async_get_clientsession(hass)
     client = ChuanglvjiaClient(
         session,
@@ -56,9 +62,7 @@ async def validate_login(hass: HomeAssistant, data: dict[str, Any]) -> list[dict
     )
     await client.login()
     devices = await client.get_devices()
-    # 把新 token 暂存进 data 供建项使用
-    data[CONF_TOKEN] = client.token
-    return devices
+    return client.token, devices
 
 
 class ChuanglvjiaConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -72,7 +76,7 @@ class ChuanglvjiaConfigFlow(ConfigFlow, domain=DOMAIN):
         errors: dict[str, str] = {}
         if user_input is not None:
             try:
-                devices = await validate_login(self.hass, user_input)
+                token, devices = await validate_login(self.hass, user_input)
             except ChuanglvjiaAuthError:
                 errors["base"] = "invalid_auth"
             except ChuanglvjiaApiError:
@@ -95,7 +99,7 @@ class ChuanglvjiaConfigFlow(ConfigFlow, domain=DOMAIN):
                         CONF_OPEN_ID: open_id,
                         CONF_PHONE: phone,
                         CONF_BIND_NAME: user_input.get(CONF_BIND_NAME) or DEFAULT_BIND_NAME,
-                        CONF_TOKEN: user_input.get(CONF_TOKEN),
+                        CONF_TOKEN: token,
                     },
                 )
 
@@ -114,7 +118,7 @@ class ChuanglvjiaConfigFlow(ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             merged = {**entry.data, **user_input}
             try:
-                await validate_login(self.hass, merged)
+                token, _devices = await validate_login(self.hass, merged)
             except ChuanglvjiaAuthError:
                 errors["base"] = "invalid_auth"
             except ChuanglvjiaApiError:
@@ -130,7 +134,7 @@ class ChuanglvjiaConfigFlow(ConfigFlow, domain=DOMAIN):
                     data_updates={
                         CONF_OPEN_ID: merged[CONF_OPEN_ID].strip(),
                         CONF_PHONE: merged[CONF_PHONE].strip(),
-                        CONF_TOKEN: merged.get(CONF_TOKEN),
+                        CONF_TOKEN: token,
                     },
                 )
 

@@ -6,7 +6,6 @@ DOMAIN = "chuanglvjia"
 API_BASE = "https://air.chuanglvjia.cn"
 
 DOCUMENTATION_URL = "https://github.com/shinnaluo/ha-chuanglvjia"
-ISSUE_TRACKER_URL = "https://github.com/shinnaluo/ha-chuanglvjia/issues"
 
 CONF_OPEN_ID = "open_id"
 CONF_PHONE = "phone"
@@ -38,6 +37,8 @@ DEFAULT_BEMFA_COMPAT = True
 #   母婴 = workMode 4 + workModeStatus 1
 # 强效档位编码在 time 字段（协议值，非界面剩余时长；界面恒显示30分钟）：
 #   1档=15 / 2档=30 / 4档=120 实测；3档=60 为推测。
+STRONG_WORK_MODE = 2
+
 WORK_MODES: dict[int, str] = {
     0: "智能",
     2: "强效",
@@ -100,3 +101,39 @@ ATTR_WORK_DURATION = "work_duration_min"
 ATTR_UPDATE_TIME = "cloud_update_time"
 ATTR_WIFI_NAME = "wifi_name"
 ATTR_PLACE = "place"
+
+
+def as_int(value) -> int | None:
+    """云端同一字段有时是数字、有时是字符串，统一转 int；转不了返回 None。
+
+    之前每个实体都写一段 try/except int()，散在 6 个文件里，
+    且 `== 1` 这种硬比较在云端改返回字符串时会静默失配（开关恒显示关）。
+    """
+    if isinstance(value, bool):
+        return int(value)
+    try:
+        return int(float(value))
+    except (TypeError, ValueError):
+        return None
+
+
+def as_bool(value) -> bool | None:
+    """0/1、true/false、on/off 都认；无法判定时返回 None（实体显示 unknown）。"""
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return value
+    number = as_int(value)
+    if number is not None:
+        return number != 0
+    text = str(value).strip().lower()
+    if text in {"true", "on", "yes", "online"}:
+        return True
+    if text in {"false", "off", "no", "offline", ""}:
+        return False
+    return None
+
+
+def strong_payload(minutes: int) -> dict[str, int]:
+    """强效模式报文：workMode 2 + 档位编码 + workModeStatus 3。"""
+    return {"workMode": STRONG_WORK_MODE, "time": minutes, "workModeStatus": 3}

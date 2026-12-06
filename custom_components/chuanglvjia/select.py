@@ -1,23 +1,26 @@
 """选择器：工作模式、设备位置。"""
 from __future__ import annotations
 
-import asyncio
-from typing import Any
+import logging
 
 from homeassistant.components.select import SelectEntity
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import ChuanglvjiaConfigEntry
 from .api import ChuanglvjiaError
 from .const import (
-    COMMAND_SETTLE_DELAY,
     MODE_SEND_PAYLOADS,
+    STRONG_WORK_MODE,
     WORK_MODES,
+    as_int,
     parse_device_time,
+    strong_payload,
 )
-from .entity import ChuanglvjiaDeviceEntity
+from .entity import ChuanglvjiaDeviceEntity, async_setup_dynamic_entities
+
+_LOGGER = logging.getLogger(__name__)
 
 
 async def async_setup_entry(
@@ -29,25 +32,21 @@ async def async_setup_entry(
     client = entry.runtime_data.client
     try:
         places = await client.get_places()
-    except ChuanglvjiaError:
+    except ChuanglvjiaError as err:
+        # 位置接口挂了不影响其余实体，只是「设备位置」下拉为空
+        _LOGGER.debug("位置列表拉取失败: %s", err)
         places = []
     place_map = {str(p.get("id")): p.get("name") for p in places if p.get("id")}
-    known: set[str] = set()
 
-    @callback
-    def _add_new() -> None:
-        new = []
-        for code in (coordinator.data or {}):
-            if code in known:
-                continue
-            new.append(ChuanglvjiaModeSelect(coordinator, code))
-            new.append(ChuanglvjiaPlaceSelect(coordinator, code, place_map))
-        if new:
-            known.update(e.device_code for e in new)
-            async_add_entities(new)
-
-    _add_new()
-    entry.async_on_unload(coordinator.async_add_listener(_add_new))
+    async_setup_dynamic_entities(
+        entry,
+        coordinator,
+        async_add_entities,
+        lambda code: [
+            ChuanglvjiaModeSelect(coordinator, code),
+            ChuanglvjiaPlaceSelect(coordinator, code, place_map),
+        ],
+    )
 
 
 class ChuanglvjiaModeSelect(ChuanglvjiaDeviceEntity, SelectEntity):
@@ -62,28 +61,23 @@ class ChuanglvjiaModeSelect(ChuanglvjiaDeviceEntity, SelectEntity):
 
     @property
     def current_option(self) -> str | None:
-        mode = self._device_config.get("workMode")
+        mode = self.work_mode
         if mode is None:
-            mode = self._device.get("workMode")
-        try:
-            return WORK_MODES.get(int(mode))
-        except (TypeError, ValueError):
+            mode = as_int(self._device.get("workMode"))
+        if mode is None:
             return None
+        return WORK_MODES.get(mode)
 
     async def async_select_option(self, option: str) -> None:
         mode_id = next((k for k, v in WORK_MODES.items() if v == option), None)
         if mode_id is None:
             return
-        if mode_id == 2:
+        if mode_id == STRONG_WORK_MODE:
             # 强效：沿用云端当前时长，否则默认2档(30分钟)
             minutes = parse_device_time(self._device_config.get("time")) or 30
-            payload: dict[str, Any] = {
-                "workMode": 2,
-                "time": minutes,
-                "workModeStatus": 3,
-            }
+            payload = strong_payload(minutes)
         else:
-            payload = dict(MODE_SEND_PAYLOADS[mode_id])
+            payload = MODE_SEND_PAYLOADS[mode_id]
         await self.async_send_command(action="切换工作模式", **payload)
 
 
@@ -117,5 +111,4 @@ class ChuanglvjiaPlaceSelect(ChuanglvjiaDeviceEntity, SelectEntity):
             await self.coordinator.client.update_device(str(device_id), placeId=place_id)
         except ChuanglvjiaError as err:
             raise HomeAssistantError(f"修改设备位置失败: {err}") from err
-        await asyncio.sleep(COMMAND_SETTLE_DELAY)
-        await self.coordinator.async_refresh()
+        await self.async_settle_and_refresh()

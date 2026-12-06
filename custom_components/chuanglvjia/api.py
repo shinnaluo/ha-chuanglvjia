@@ -69,7 +69,8 @@ class ChuanglvjiaClient:
         url = API_BASE + path
         headers: dict[str, str] = {
             "content-type": "application/json;charset=UTF-8",
-            "User-Agent": "HomeAssistant-Chuanglvjia/0.6",
+            # 不写版本号：每次发版都要改一次，早晚漂移
+            "User-Agent": "HomeAssistant-Chuanglvjia",
         }
         if with_token and self._token:
             headers["tokenwx"] = self._token

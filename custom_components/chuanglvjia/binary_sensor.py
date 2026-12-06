@@ -5,11 +5,12 @@ from homeassistant.components.binary_sensor import (
     BinarySensorDeviceClass,
     BinarySensorEntity,
 )
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import ChuanglvjiaConfigEntry
-from .entity import ChuanglvjiaDeviceEntity
+from .const import as_bool
+from .entity import ChuanglvjiaDeviceEntity, async_setup_dynamic_entities
 
 
 async def async_setup_entry(
@@ -18,22 +19,15 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     coordinator = entry.runtime_data.data_coordinator
-    known: set[str] = set()
-
-    @callback
-    def _add_new() -> None:
-        new = [
-            cls(coordinator, code)
-            for code in (coordinator.data or {})
-            if code not in known
-            for cls in (ChuanglvjiaExceedBinary, ChuanglvjiaOnlineBinary)
-        ]
-        if new:
-            known.update(e.device_code for e in new)
-            async_add_entities(new)
-
-    _add_new()
-    entry.async_on_unload(coordinator.async_add_listener(_add_new))
+    async_setup_dynamic_entities(
+        entry,
+        coordinator,
+        async_add_entities,
+        lambda code: [
+            ChuanglvjiaExceedBinary(coordinator, code),
+            ChuanglvjiaOnlineBinary(coordinator, code),
+        ],
+    )
 
 
 class ChuanglvjiaExceedBinary(ChuanglvjiaDeviceEntity, BinarySensorEntity):
@@ -47,7 +41,7 @@ class ChuanglvjiaExceedBinary(ChuanglvjiaDeviceEntity, BinarySensorEntity):
     def is_on(self) -> bool | None:
         if not self._device:
             return None
-        return bool(self._device.get("exceed"))
+        return as_bool(self._device.get("exceed"))
 
 
 class ChuanglvjiaOnlineBinary(ChuanglvjiaDeviceEntity, BinarySensorEntity):
@@ -61,4 +55,4 @@ class ChuanglvjiaOnlineBinary(ChuanglvjiaDeviceEntity, BinarySensorEntity):
     def is_on(self) -> bool | None:
         if not self._device:
             return None
-        return self._device.get("status") == 1
+        return as_bool(self._device.get("status"))

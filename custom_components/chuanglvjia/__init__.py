@@ -130,6 +130,10 @@ async def _async_entry_updated(hass: HomeAssistant, entry: ChuanglvjiaConfigEntr
     依赖 on→off 的自动化还可能被误触发。数据（token）更新无需重载。
     """
     runtime = getattr(entry, "runtime_data", None)
-    if runtime is not None and runtime.applied_options == dict(entry.options):
+    if runtime is None:
+        # 还在 setup 里：首次刷新就可能因 token 过期而重新登录并写回，
+        # 此时 runtime_data 尚未挂上，reload 自己会造成重复装载。
+        return
+    if runtime.applied_options == dict(entry.options):
         return
     await hass.config_entries.async_reload(entry.entry_id)

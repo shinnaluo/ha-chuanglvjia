@@ -1,5 +1,25 @@
 # 更新日志
 
+## 0.6.2 - 2026-12-06
+
+内部清理一轮，行为与 0.6.1 一致（实体、`unique_id`、`option` 全部不变）。
+
+### 修复
+
+- **首次加载时不再自己 reload 自己**：`token` 轮换写回 `entry.data` 会触发 update listener，而首次刷新发生在 `runtime_data` 挂载之前，此时 listener 拿不到选项快照，会走成「无条件 reload」。现在认不出快照就直接返回。表现为日志里少一次可疑的重复装载。
+
+### 容错
+
+- **状态字段统一解析**：云端同一字段有时是数字、有时是字符串，之前 `== 1` 的硬比较在返回 `"1"` 时会静默失配（开关恒显示关）。新增 `as_int` / `as_bool`，数字、字符串、布尔都能识别，判断不了时给 `unknown` 而不是猜一个 `off`。
+
+### 清理
+
+- 6 个平台各抄一遍的「按设备码动态建实体」样板合并成 `async_setup_dynamic_entities`，少约 50 行重复代码。
+- 强效报文（`workMode 2` + 档位编码 + `workModeStatus 3`）原本在 3 个文件里各写一遍，收进 `strong_payload()`；当前档位解析收进实体基类的 `work_mode` / `gear`。
+- 删掉死常量 `ISSUE_TRACKER_URL`（`manifest.json` 里另有一份），以及 `manifest.json` 里空的 `requirements: []`。
+- 请求 UA 不再带版本号，避免每次发版都要同步改一处。
+- 补 `.gitignore`，防止 `__pycache__` 之类的本地垃圾被提交。
+
 ## 0.6.1 - 2026-12-06
 
 修一个 0.6.0 引入的升级问题：三个开关实体的 `unique_id` 变了。
