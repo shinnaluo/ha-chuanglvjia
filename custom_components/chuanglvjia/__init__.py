@@ -65,16 +65,30 @@ def _async_migrate_unique_ids(hass: HomeAssistant, entry: ConfigEntry) -> None:
         if not sep or suffix not in _LEGACY_ENTITY_KEYS:
             continue
         new_unique_id = f"{device_code}_{_LEGACY_ENTITY_KEYS[suffix]}"
-        if registry.async_get_entity_id(item.domain, item.platform, new_unique_id):
-            # 新旧 unique_id 同时存在：说明升级时新实体已建过，老条目已被取代。
-            _LOGGER.debug("unique_id %s 已存在，跳过 %s", new_unique_id, item.entity_id)
+        taken_by = registry.async_get_entity_id(item.domain, item.platform, new_unique_id)
+
+        if taken_by is None:
+            # 正常升级路径：改名即可，entity_id 保持不变
+            try:
+                registry.async_update_entity(
+                    item.entity_id, new_unique_id=new_unique_id
+                )
+            except ValueError as err:
+                _LOGGER.warning("迁移 unique_id 失败（%s）: %s", item.entity_id, err)
+            else:
+                _LOGGER.debug("unique_id 迁移: %s → %s", item.unique_id, new_unique_id)
             continue
+
+        # 已经装过 0.6.0：新旧两条记录并存，旧的那条是孤儿。
+        # 删掉孤儿、把它的 entity_id 还给新实体，老自动化才接得上。
+        legacy_id = item.entity_id
         try:
-            registry.async_update_entity(item.entity_id, new_unique_id=new_unique_id)
-        except ValueError as err:
-            _LOGGER.warning("迁移 unique_id 失败（%s）: %s", item.entity_id, err)
+            registry.async_remove(legacy_id)
+            registry.async_update_entity(taken_by, new_entity_id=legacy_id)
+        except (KeyError, ValueError) as err:
+            _LOGGER.warning("合并重复实体失败（%s / %s）: %s", legacy_id, taken_by, err)
         else:
-            _LOGGER.debug("unique_id 迁移: %s → %s", item.unique_id, new_unique_id)
+            _LOGGER.info("合并重复实体: %s → %s", taken_by, legacy_id)
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ChuanglvjiaConfigEntry) -> bool:
