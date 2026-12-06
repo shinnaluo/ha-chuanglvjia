@@ -101,3 +101,11 @@ custom_components/chuanglvjia/
 ```
 
 变更记录见 [CHANGELOG.md](CHANGELOG.md)。
+
+## 开发
+
+```bash
+python -m pytest tests -q     # 纯函数单测，不需要装 homeassistant
+```
+
+CI（`.github/workflows/validate.yml`）跑三项：`hassfest` 校验集成结构、`hacs/action` 校验 HACS 发布要求、`pytest` 跑上面这组用例。三者全绿才算可发布。

@@ -2,40 +2,40 @@
   "config": {
     "step": {
       "user": {
-        "title": "登录创绿家账号",
-        "description": "填写微信 openId 与绑定手机号。\n\n**获取 openId**：\n1. 用手机微信打开创绿家小程序并抓包（如 HttpCanary / Stream / Charles）；\n2. 在登录请求 POST /ae_oss/wx/user/oneKeyEmpower 的请求体里复制 openId 字段（以 oyv- 开头）；\n3. 若小程序已登录不会发登录请求，可先删除微信中的该小程序再重新打开，触发一次登录即可抓到。\n\n集成会用 openId + 手机号自动向云端换取 token，之后 token 失效也会自动续期。",
+        "title": "Log in to Chuanglvjia",
+        "description": "Enter your WeChat openId and bound phone number.\n\n**How to get the openId**:\n1. Open the Chuanglvjia mini program in WeChat while running a packet capture (HttpCanary / Stream / Charles);\n2. Copy the openId field (starts with oyv-) from the request body of POST /ae_oss/wx/user/oneKeyEmpower;\n3. If the mini program is already logged in, delete it from WeChat and reopen it once to trigger a login request.\n\nThe integration exchanges a token with the cloud using openId + phone, and refreshes it automatically.",
         "data": {
-          "open_id": "微信 openId",
-          "phone": "绑定手机号",
-          "bind_name": "绑定显示名（可默认）"
+          "open_id": "WeChat openId",
+          "phone": "Bound phone number",
+          "bind_name": "Binding display name (optional)"
         }
       },
       "reauth_confirm": {
-        "title": "重新登录",
-        "description": "token 已失效，请确认账号信息后重新登录。",
+        "title": "Re-authenticate",
+        "description": "The token expired. Confirm your account details to log in again.",
         "data": {
-          "open_id": "微信 openId",
-          "phone": "绑定手机号"
+          "open_id": "WeChat openId",
+          "phone": "Bound phone number"
         }
       }
     },
     "error": {
-      "invalid_auth": "账号信息验证失败，请检查 openId 与手机号",
-      "cannot_connect": "无法连接创绿家云端，请稍后重试",
-      "unknown": "发生未知错误，请查看日志"
+      "invalid_auth": "Invalid openId or phone number",
+      "cannot_connect": "Cannot reach Chuanglvjia cloud, try again later",
+      "unknown": "Unexpected error, check logs"
     },
     "abort": {
-      "already_configured": "该 openId 已经配置过",
-      "no_devices": "账号下没有找到除醛仪设备"
+      "already_configured": "This openId is already configured",
+      "no_devices": "No formaldehyde removers found on this account"
     }
   },
   "options": {
     "step": {
       "init": {
-        "title": "集成选项",
+        "title": "Integration options",
         "data": {
-          "scan_interval": "设备状态轮询间隔（秒）",
-          "bemfa_compat": "甲醛伪装为PM2.5（巴法云免补丁兼容，显示为PM2.5；关闭则用自定义hcho类别）"
+          "scan_interval": "Device polling interval (seconds)",
+          "bemfa_compat": "Fake HCHO as PM2.5 device class (bemfa-compatible without patching; shows as PM2.5). Off = custom hcho class."
         }
       }
     }

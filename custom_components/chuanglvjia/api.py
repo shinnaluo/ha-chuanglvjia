@@ -104,11 +104,10 @@ class ChuanglvjiaClient:
         path: str,
         *,
         json_body: dict[str, Any] | None = None,
-        allow_relogin: bool = True,
     ) -> Any:
         data = await self._raw_request(method, path, json_body=json_body)
         code = data.get("code")
-        if code == 9 and allow_relogin:
+        if code == 9:
             _LOGGER.info("token 已失效，自动重新登录")
             await self.login()
             data = await self._raw_request(method, path, json_body=json_body)

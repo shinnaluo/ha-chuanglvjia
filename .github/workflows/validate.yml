@@ -31,3 +31,18 @@ jobs:
           category: integration
           # LICENSE / topics / description 都已补齐，不再需要 ignore。
           # 如某项校验暂时过不了，ignore 是「空格分隔」的列表，不是逗号。
+
+  pytest:
+    name: Pytest
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install pytest
+        run: python -m pip install --upgrade pytest
+      - name: Run tests
+        run: python -m pytest tests -q
