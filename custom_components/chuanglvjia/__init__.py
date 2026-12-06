@@ -7,7 +7,8 @@ from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import ChuanglvjiaClient
@@ -44,6 +45,37 @@ class ChuanglvjiaRuntimeData:
 
 type ChuanglvjiaConfigEntry = ConfigEntry[ChuanglvjiaRuntimeData]
 
+# 0.5.x 的 switch 实体没有 entity_key，unique_id 取的是类名
+# （如 CJ123456_ChuanglvjiaPowerSwitch）；0.6.0 起改为语义化的 key。
+# 若直接换 key，HA 会把它们当成新实体重新注册，老实体变孤儿、
+# 绑定老 entity_id 的自动化全部失效——所以要在建实体之前先改注册表。
+_LEGACY_ENTITY_KEYS: dict[str, str] = {
+    "ChuanglvjiaPowerSwitch": "power",
+    "ChuanglvjiaChildLockSwitch": "child_lock",
+    "ChuanglvjiaSleepSwitch": "sleep",
+}
+
+
+@callback
+def _async_migrate_unique_ids(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """把旧版「类名后缀」的 unique_id 迁到语义化 key，保留 entity_id。"""
+    registry = er.async_get(hass)
+    for item in er.async_entries_for_config_entry(registry, entry.entry_id):
+        device_code, sep, suffix = (item.unique_id or "").rpartition("_")
+        if not sep or suffix not in _LEGACY_ENTITY_KEYS:
+            continue
+        new_unique_id = f"{device_code}_{_LEGACY_ENTITY_KEYS[suffix]}"
+        if registry.async_get_entity_id(item.domain, item.platform, new_unique_id):
+            # 新旧 unique_id 同时存在：说明升级时新实体已建过，老条目已被取代。
+            _LOGGER.debug("unique_id %s 已存在，跳过 %s", new_unique_id, item.entity_id)
+            continue
+        try:
+            registry.async_update_entity(item.entity_id, new_unique_id=new_unique_id)
+        except ValueError as err:
+            _LOGGER.warning("迁移 unique_id 失败（%s）: %s", item.entity_id, err)
+        else:
+            _LOGGER.debug("unique_id 迁移: %s → %s", item.unique_id, new_unique_id)
+
 
 async def async_setup_entry(hass: HomeAssistant, entry: ChuanglvjiaConfigEntry) -> bool:
     """加载一个配置项。"""
@@ -62,6 +94,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ChuanglvjiaConfigEntry) 
     await data_coordinator.async_config_entry_first_refresh()
 
     entry.runtime_data = ChuanglvjiaRuntimeData(client, data_coordinator, options)
+
+    # 必须早于平台加载：先改名，再按新 unique_id 认领已有注册项
+    _async_migrate_unique_ids(hass, entry)
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_on_unload(entry.add_update_listener(_async_entry_updated))
