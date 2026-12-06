@@ -18,7 +18,7 @@
 | 二元「甲醛超标」 | 云端 exceed 字段 |
 | 二元「在线」 | 设备在线状态 |
 
-- 状态轮询默认 60 秒/次（可在「选项」里改），趋势 15 分钟/次。
+- 状态轮询默认 60 秒/次（可在「选项」里改）；家庭 / 设备列表额外有 15 分钟缓存，减少请求量。下发指令后会立即补拉一次状态。
 - token 失效（云端 code:9）时会用 openId + 手机号**自动重新登录**，无需人工干预。
 
 ## 安装
@@ -59,28 +59,35 @@
 
 ## 已知限制
 
-- 甲醛浓度是**每小时平均值**（云端 `environmentalData/trend` 接口），不是秒级实时值；实时值走 WebSocket，协议尚未破解。
-- 该 trend 接口云端未做 token 校验（仅凭设备码可读），本集成会利用这一点做免鉴权轮询；同时也是厂商侧的安全瑕疵，建议向创绿家反馈。
+- 甲醛浓度取自云端 `environmentalData/view`，随设备上报刷新，刷新频率与轮询间隔一致；云端暂无秒级推送，WebSocket 协议尚未破解。云端另有 `environmentalData/trend`（小时 / 日 / 月均值）接口，本版本未接入。
+- 云端部分接口只凭设备码即可读取、未做 token 校验，属于厂商侧的安全瑕疵，建议向创绿家反馈。
 - 非官方接口，厂商随时可能变更；仅供个人自用，请自行评估风险。
+
+排错时可在「设置 → 设备与服务 → 创绿家除醛仪 → 下载诊断」拿到脱敏后的云端原始数据（手机号、openId 已打码）。
 
 ## 目录结构
 
 ```
 custom_components/chuanglvjia/
-├── __init__.py        # 入口：运行时数据、平台装载
-├── api.py             # 云端客户端：oneKeyEmpower 登录 / device/view / sendIns / trend
+├── __init__.py        # 入口：运行时数据、平台装载、选项变更监听
+├── api.py             # 云端客户端：oneKeyEmpower 登录 / device/view / sendIns / 环境数据
 ├── binary_sensor.py   # 超标、在线
-├── config_flow.py     # 配置流 + 选项（轮询间隔）
-├── const.py           # 常量、模式映射
-├── coordinator.py     # 设备状态 / 趋势两个协调器
-├── entity.py          # 设备实体基类
+├── config_flow.py     # 配置流 + 重新登录 + 选项（轮询间隔、巴法云兼容）
+├── const.py           # 常量、模式映射、报文模板
+├── coordinator.py     # 设备状态协调器（含设备列表缓存）
+├── diagnostics.py     # 一键导出脱敏诊断数据
+├── entity.py          # 设备实体基类 + 统一指令下发
+├── fan.py             # 强效净化（开关 + 4 档）
 ├── manifest.json
-├── number.py          # 定时分钟
-├── select.py          # 工作模式
+├── number.py          # 强效档位 1–4（配置类）
+├── select.py          # 工作模式、设备位置
 ├── sensor.py          # 甲醛浓度、运行状态
 ├── strings.json
-├── switch.py          # 电源、童锁
+├── switch.py          # 电源、童锁、睡眠
+├── brand/             # 图标与 logo
 └── translations/
     ├── en.json
     └── zh-Hans.json
 ```
+
+变更记录见 [CHANGELOG.md](CHANGELOG.md)。

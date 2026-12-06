@@ -2,9 +2,7 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
-import time
 from typing import Any
 
 import aiohttp
@@ -12,6 +10,9 @@ import aiohttp
 from .const import API_BASE, DEFAULT_BIND_NAME
 
 _LOGGER = logging.getLogger(__name__)
+
+REQUEST_TIMEOUT = 20
+MAX_ERROR_BODY = 200
 
 PATH_LOGIN = "/ae_oss/wx/user/oneKeyEmpower"
 PATH_HOME_LIST = "/ae_oss/wx/home/list"
@@ -21,7 +22,6 @@ PATH_DEVICE_VIEW = "/ae_oss/wx/device/view/{device_id}"
 PATH_PLACE_LIST = "/ae_oss/wx/place/list"
 PATH_SEND_INS = "/ae_oss/wx/operate/sendIns"
 PATH_ENV_VIEW = "/ae_oss/wx/environmentalData/view/{device_code}"
-PATH_TREND = "/ae_oss/wx/environmentalData/trend/{device_code}/{end_ms}/{stat_type}/{page}"
 
 
 class ChuanglvjiaError(Exception):
@@ -65,20 +65,32 @@ class ChuanglvjiaClient:
         *,
         json_body: dict[str, Any] | None = None,
         with_token: bool = True,
-    ) -> Any:
+    ) -> dict[str, Any]:
         url = API_BASE + path
         headers: dict[str, str] = {
             "content-type": "application/json;charset=UTF-8",
-            "User-Agent": "HomeAssistant-Chuanglvjia/0.1",
+            "User-Agent": "HomeAssistant-Chuanglvjia/0.6",
         }
         if with_token and self._token:
             headers["tokenwx"] = self._token
         try:
             async with self._session.request(
-                method, url, json=json_body, headers=headers, timeout=aiohttp.ClientTimeout(total=20)
+                method,
+                url,
+                json=json_body,
+                headers=headers,
+                timeout=aiohttp.ClientTimeout(total=REQUEST_TIMEOUT),
             ) as resp:
-                data = await resp.json(content_type=None)
-        except (aiohttp.ClientError, TimeoutError) as err:
+                # 网关 5xx / 502 时云端返回的是 HTML，必须先判状态码，
+                # 否则 json() 抛出的 ValueError 会绕过下面所有异常处理。
+                if resp.status != 200:
+                    body = (await resp.text())[:MAX_ERROR_BODY]
+                    raise ChuanglvjiaApiError(f"HTTP {resp.status}: {body}")
+                try:
+                    data = await resp.json(content_type=None)
+                except ValueError as err:
+                    raise ChuanglvjiaApiError("云端返回的不是合法 JSON") from err
+        except (aiohttp.ClientError, asyncio.TimeoutError) as err:
             raise ChuanglvjiaApiError(f"请求失败: {err}") from err
 
         if not isinstance(data, dict):
@@ -123,7 +135,8 @@ class ChuanglvjiaClient:
             if not token:
                 raise ChuanglvjiaAuthError("登录响应中没有 token")
             self._token = token
-            _LOGGER.debug("登录成功，token=%s…", token[:8])
+            # 不打印 token 片段：日志会被用户贴到 issue 里
+            _LOGGER.debug("创绿家账号登录成功")
             return token
 
     async def get_homes(self) -> list[dict[str, Any]]:
@@ -170,29 +183,3 @@ class ChuanglvjiaClient:
         """实时环境数据（hcho 等，随设备上报更新）。"""
         data = await self._request("GET", PATH_ENV_VIEW.format(device_code=device_code))
         return data or None
-
-    async def get_trend_latest(self, device_code: str, stat_type: int = 1) -> dict[str, Any] | None:
-        """取环境统计最新一个非空桶。type: 1=小时 2=日 3=月。该接口无需 token。"""
-        end_ms = int(time.time() * 1000)
-        path = PATH_TREND.format(device_code=device_code, end_ms=end_ms, stat_type=stat_type, page=1)
-        data = await self._request("GET", path)
-        value = ((data or {}).get("ENV") or {}).get("value") or {}
-        latest_ts: int | None = None
-        latest_raw: str | None = None
-        for ts_str, raw in value.items():
-            if not raw or raw == "{}":
-                continue
-            try:
-                ts = int(ts_str)
-            except ValueError:
-                continue
-            if latest_ts is None or ts > latest_ts:
-                latest_ts = ts
-                latest_raw = raw
-        if latest_raw is None:
-            return None
-        try:
-            stats = json.loads(latest_raw)
-        except ValueError:
-            return None
-        return {"bucket_ms": latest_ts, **stats}

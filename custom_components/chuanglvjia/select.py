@@ -1,4 +1,4 @@
-"""工作模式选择器：智能 / 强效 / 母婴。"""
+"""选择器：工作模式、设备位置。"""
 from __future__ import annotations
 
 import asyncio
@@ -6,11 +6,13 @@ from typing import Any
 
 from homeassistant.components.select import SelectEntity
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import ChuanglvjiaConfigEntry
 from .api import ChuanglvjiaError
 from .const import (
+    COMMAND_SETTLE_DELAY,
     MODE_SEND_PAYLOADS,
     WORK_MODES,
     parse_device_time,
@@ -82,13 +84,7 @@ class ChuanglvjiaModeSelect(ChuanglvjiaDeviceEntity, SelectEntity):
             }
         else:
             payload = dict(MODE_SEND_PAYLOADS[mode_id])
-        try:
-            await self.coordinator.client.send_ins(self.device_code, **payload)
-        except ChuanglvjiaError as err:
-            self.coordinator.logger.error("切换模式失败: %s", err)
-            raise
-        await asyncio.sleep(2)
-        await self.coordinator.async_request_refresh()
+        await self.async_send_command(action="切换工作模式", **payload)
 
 
 class ChuanglvjiaPlaceSelect(ChuanglvjiaDeviceEntity, SelectEntity):
@@ -120,7 +116,6 @@ class ChuanglvjiaPlaceSelect(ChuanglvjiaDeviceEntity, SelectEntity):
         try:
             await self.coordinator.client.update_device(str(device_id), placeId=place_id)
         except ChuanglvjiaError as err:
-            self.coordinator.logger.error("修改设备位置失败: %s", err)
-            raise
-        await asyncio.sleep(2)
-        await self.coordinator.async_request_refresh()
+            raise HomeAssistantError(f"修改设备位置失败: {err}") from err
+        await asyncio.sleep(COMMAND_SETTLE_DELAY)
+        await self.coordinator.async_refresh()

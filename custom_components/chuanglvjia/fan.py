@@ -1,7 +1,6 @@
 """强效模式风扇实体：开关 + 4 档调速。"""
 from __future__ import annotations
 
-import asyncio
 from typing import Any
 
 from homeassistant.components.fan import FanEntity, FanEntityFeature
@@ -9,7 +8,6 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import ChuanglvjiaConfigEntry
-from .api import ChuanglvjiaError
 from .const import (
     MODE_SEND_PAYLOADS,
     STRONG_GEAR_MINUTES,
@@ -101,7 +99,7 @@ class ChuanglvjiaStrongFan(ChuanglvjiaDeviceEntity, FanEntity):
         await self._send_strong(gear)
 
     async def async_turn_off(self, **kwargs: Any) -> None:
-        await self._send(MODE_SEND_PAYLOADS[0])
+        await self.async_send_command(action="退出强效模式", **MODE_SEND_PAYLOADS[0])
 
     async def async_set_percentage(self, percentage: int) -> None:
         if percentage == 0:
@@ -121,13 +119,4 @@ class ChuanglvjiaStrongFan(ChuanglvjiaDeviceEntity, FanEntity):
         }
         if self._device_status.get("openStatus") != 1:
             payload["openStatus"] = 1
-        await self._send(payload)
-
-    async def _send(self, payload: dict[str, Any]) -> None:
-        try:
-            await self.coordinator.client.send_ins(self.device_code, **payload)
-        except ChuanglvjiaError as err:
-            self.coordinator.logger.error("强效风扇指令失败: %s", err)
-            raise
-        await asyncio.sleep(2)
-        await self.coordinator.async_request_refresh()
+        await self.async_send_command(action="切换强效模式", **payload)

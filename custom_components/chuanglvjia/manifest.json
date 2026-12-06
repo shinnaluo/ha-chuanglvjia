@@ -1,11 +1,12 @@
 {
   "domain": "chuanglvjia",
   "name": "创绿家除醛仪",
-  "codeowners": [],
+  "codeowners": ["@shinnaluo"],
   "config_flow": true,
   "documentation": "https://github.com/shinnaluo/ha-chuanglvjia",
   "integration_type": "hub",
   "iot_class": "cloud_polling",
+  "issue_tracker": "https://github.com/shinnaluo/ha-chuanglvjia/issues",
   "requirements": [],
-  "version": "0.5.3"
+  "version": "0.6.0"
 }

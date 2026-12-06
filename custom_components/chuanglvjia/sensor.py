@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import Any
 
 from homeassistant.components.sensor import (
+    SensorDeviceClass,
     SensorEntity,
     SensorStateClass,
 )
@@ -118,7 +119,8 @@ class ChuanglvjiaHchoSensor(ChuanglvjiaDeviceEntity, SensorEntity):
     """甲醛浓度（云端实时数据 environmentalData/view，单位 μg/m³）。
 
     bemfa_compat=True 时 device_class=pm25（巴法云免补丁可识别，显示为PM2.5）；
-    False 时使用自定义 "hcho"（需配合 bemfa_cloud 的 sync_sensor 补丁）。
+    False 时不声明 device_class——"hcho" 不是合法的 SensorDeviceClass，
+    声明了 HA 只会记一条 unknown device class 告警，反而不如留空。
     """
 
     _attr_name = "甲醛浓度"
@@ -128,19 +130,19 @@ class ChuanglvjiaHchoSensor(ChuanglvjiaDeviceEntity, SensorEntity):
 
     def __init__(self, coordinator, device_code: str, bemfa_compat: bool) -> None:
         super().__init__(coordinator, device_code)
-        self._attr_device_class = "pm25" if bemfa_compat else "hcho"
+        self._attr_device_class = SensorDeviceClass.PM25 if bemfa_compat else None
 
     @property
     def _env(self) -> dict[str, Any] | None:
         return self._device.get("envView")
 
     @property
-    def native_value(self) -> int | None:
+    def native_value(self) -> float | None:
         env = self._env
         if not env:
             return None
         try:
-            return int(env.get("hcho"))
+            return float(env.get("hcho"))
         except (TypeError, ValueError):
             return None
 

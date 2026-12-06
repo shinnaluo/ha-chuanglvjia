@@ -31,6 +31,7 @@ from .const import (
     DOMAIN,
     MIN_SCAN_INTERVAL,
     OPT_BEMFA_COMPAT,
+    OPT_SCAN_INTERVAL,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -80,16 +81,19 @@ class ChuanglvjiaConfigFlow(ConfigFlow, domain=DOMAIN):
                 _LOGGER.exception("配置校验失败")
                 errors["base"] = "unknown"
             else:
-                open_id = user_input[CONF_OPEN_ID].strip().lower()
+                # openId 是大小写混合的不透明标识，只去空格、不转小写，
+                # 否则 reload 后的自动登录可能对不上。
+                open_id = user_input[CONF_OPEN_ID].strip()
+                phone = user_input[CONF_PHONE].strip()
                 await self.async_set_unique_id(open_id)
                 self._abort_if_unique_id_configured()
                 if not devices:
                     return self.async_abort(reason="no_devices")
                 return self.async_create_entry(
-                    title="创绿家除醛仪",
+                    title=f"创绿家除醛仪（{phone[-4:]}）",
                     data={
                         CONF_OPEN_ID: open_id,
-                        CONF_PHONE: user_input[CONF_PHONE].strip(),
+                        CONF_PHONE: phone,
                         CONF_BIND_NAME: user_input.get(CONF_BIND_NAME) or DEFAULT_BIND_NAME,
                         CONF_TOKEN: user_input.get(CONF_TOKEN),
                     },
@@ -119,8 +123,15 @@ class ChuanglvjiaConfigFlow(ConfigFlow, domain=DOMAIN):
                 _LOGGER.exception("重新登录失败")
                 errors["base"] = "unknown"
             else:
+                # 用户可能在这里更正了 openId / 手机号，三个字段都要写回，
+                # 只回写 token 会让更正永远不生效。
                 return self.async_update_reload_and_abort(
-                    entry, data_updates={CONF_TOKEN: merged.get(CONF_TOKEN)}
+                    entry,
+                    data_updates={
+                        CONF_OPEN_ID: merged[CONF_OPEN_ID].strip(),
+                        CONF_PHONE: merged[CONF_PHONE].strip(),
+                        CONF_TOKEN: merged.get(CONF_TOKEN),
+                    },
                 )
 
         schema = vol.Schema(
@@ -142,7 +153,7 @@ class ChuanglvjiaConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class ChuanglvjiaOptionsFlow(OptionsFlow):
-    """选项：轮询间隔。"""
+    """选项：轮询间隔、巴法云兼容。"""
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
@@ -152,9 +163,9 @@ class ChuanglvjiaOptionsFlow(OptionsFlow):
         schema = vol.Schema(
             {
                 vol.Required(
-                    "scan_interval",
+                    OPT_SCAN_INTERVAL,
                     default=self.config_entry.options.get(
-                        "scan_interval", DEFAULT_SCAN_INTERVAL
+                        OPT_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL
                     ),
                 ): vol.All(vol.Coerce(int), vol.Range(min=MIN_SCAN_INTERVAL, max=600)),
                 vol.Required(

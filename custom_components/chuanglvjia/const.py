@@ -5,17 +5,30 @@ DOMAIN = "chuanglvjia"
 
 API_BASE = "https://air.chuanglvjia.cn"
 
+DOCUMENTATION_URL = "https://github.com/shinnaluo/ha-chuanglvjia"
+ISSUE_TRACKER_URL = "https://github.com/shinnaluo/ha-chuanglvjia/issues"
+
 CONF_OPEN_ID = "open_id"
 CONF_PHONE = "phone"
 CONF_BIND_NAME = "bind_name"
 CONF_TOKEN = "token"
 
+OPT_SCAN_INTERVAL = "scan_interval"
+
 DEFAULT_BIND_NAME = "微信用户"
 DEFAULT_SCAN_INTERVAL = 60
 MIN_SCAN_INTERVAL = 15
 
+# 下发指令后，等待设备把新状态写回云端的时间（秒）。
+COMMAND_SETTLE_DELAY = 1.5
+
+# 家庭 / 设备列表缓存时长（秒）。设备增减是低频事件，没必要每轮轮询都重拉，
+# 既省请求，也能降低触发厂商风控的概率。
+DEVICE_LIST_TTL = 900
+
 # 巴法云兼容：把甲醛传感器 device_class 伪装为 pm25（巴法云仅识别
-# temperature/humidity/illuminance/pm25/co2 五类）。关闭则使用自定义 "hcho"。
+# temperature/humidity/illuminance/pm25/co2 五类）。关闭则不声明 device_class，
+# 因为 "hcho" 并非合法的 SensorDeviceClass，声明了 HA 会记 unknown device class 告警。
 OPT_BEMFA_COMPAT = "bemfa_compat"
 DEFAULT_BEMFA_COMPAT = True
 
@@ -77,6 +90,7 @@ def minutes_to_gear(minutes: int | None) -> int | None:
             return gear
     return None
 
+
 ATTR_FAN_STATUS = "fan_status"
 ATTR_WORK_STATUS = "work_status"
 ATTR_WORK_MODE_STATUS = "work_mode_status"
@@ -86,4 +100,3 @@ ATTR_WORK_DURATION = "work_duration_min"
 ATTR_UPDATE_TIME = "cloud_update_time"
 ATTR_WIFI_NAME = "wifi_name"
 ATTR_PLACE = "place"
-ATTR_BUCKET_TIME = "stat_bucket_time"
