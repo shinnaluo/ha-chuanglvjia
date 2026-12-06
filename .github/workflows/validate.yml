@@ -29,9 +29,5 @@ jobs:
         uses: hacs/action@main
         with:
           category: integration
-          # 以下三项属于仓库级设置，工作流文件改不了：
-          #   topics  → 仓库 Settings 里加 home-assistant / hacs 两个 topic
-          #   license → 放一个 OSI 许可的 LICENSE 文件
-          # 补齐后把对应词从 ignore 里删掉即可。
-          # 注意：ignore 是「空格分隔」的列表，不是逗号。
-          ignore: "topics description license"
+          # LICENSE / topics / description 都已补齐，不再需要 ignore。
+          # 如某项校验暂时过不了，ignore 是「空格分隔」的列表，不是逗号。
