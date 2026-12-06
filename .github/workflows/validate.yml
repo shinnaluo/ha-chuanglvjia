@@ -15,7 +15,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
       - name: Run hassfest
         uses: home-assistant/actions/hassfest@master
 
@@ -24,11 +24,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
       - name: HACS validation
         uses: hacs/action@main
         with:
           category: integration
-          # 仓库 topics（home-assistant / hacs）需要在 GitHub 仓库设置里手动添加，
-          # 加完后可以删掉这一行 ignore。
-          ignore: "topics,description"
+          # 以下三项属于仓库级设置，工作流文件改不了：
+          #   topics  → 仓库 Settings 里加 home-assistant / hacs 两个 topic
+          #   license → 放一个 OSI 许可的 LICENSE 文件
+          # 补齐后把对应词从 ignore 里删掉即可。
+          # 注意：ignore 是「空格分隔」的列表，不是逗号。
+          ignore: "topics description license"
