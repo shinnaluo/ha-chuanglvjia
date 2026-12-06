@@ -9,13 +9,16 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "custom_components" / "chuanglvjia"))
 
 from const import (  # noqa: E402
+    ENV_SENSOR_SPECS,
     MODE_SEND_PAYLOADS,
     POWER_OFF_PAYLOAD,
     STRONG_GEAR_MINUTES,
     STRONG_WORK_MODE,
     WORK_MODES,
     as_bool,
+    as_float,
     as_int,
+    has_env_value,
     minutes_to_gear,
     parse_device_time,
     strong_payload,
@@ -120,3 +123,51 @@ def test_power_off_resets_state():
 def test_gear_minutes_cover_all_gears():
     assert sorted(STRONG_GEAR_MINUTES) == [1, 2, 3, 4]
     assert all(m > 0 for m in STRONG_GEAR_MINUTES.values())
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (35, 35.0),
+        (35.5, 35.5),
+        ("35", 35.0),
+        ("35.5", 35.5),
+        (None, None),
+        ("", None),
+        ("abc", None),
+        (True, None),
+        (False, None),
+    ],
+)
+def test_as_float(value, expected):
+    assert as_float(value) == expected
+
+
+@pytest.mark.parametrize(
+    ("key", "raw", "expected"),
+    [
+        ("pm25", 35, True),
+        ("pm25", "35", True),
+        ("pm25", 0, False),  # 0 = 未检测，不该建实体
+        ("pm25", None, False),
+        ("pm25", 5000, False),  # 超出合理区间
+        ("tvoc", 0.32, True),  # 小数（mg/m³ 口径）也接受
+        ("tvoc", 0.0, False),
+        ("tvoc", "abc", False),
+        ("co2", 650, True),
+        ("co2", 0, False),
+        ("co2", 100, False),  # 低于户外本底，视作无效
+    ],
+)
+def test_has_env_value(key, raw, expected):
+    assert has_env_value(ENV_SENSOR_SPECS[key], raw) is expected
+
+
+def test_env_specs_are_consistent():
+    assert set(ENV_SENSOR_SPECS) == {"pm25", "tvoc", "co2"}
+    for spec in ENV_SENSOR_SPECS.values():
+        low, high = spec["range"]
+        assert 0 < low < high
+        assert spec["unit"] in {None, "ugm3", "ppm"}
+        if spec["unit"] is None:
+            assert spec["device_class"] is None  # 没单位就不该声明 device_class

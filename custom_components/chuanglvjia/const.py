@@ -1,6 +1,8 @@
 """常量定义。"""
 from __future__ import annotations
 
+from typing import Any
+
 DOMAIN = "chuanglvjia"
 
 API_BASE = "https://air.chuanglvjia.cn"
@@ -137,3 +139,57 @@ def as_bool(value) -> bool | None:
 def strong_payload(minutes: int) -> dict[str, int]:
     """强效模式报文：workMode 2 + 档位编码 + workModeStatus 3。"""
     return {"workMode": STRONG_WORK_MODE, "time": minutes, "workModeStatus": 3}
+
+
+# 环境数据（environmentalData/view）里除甲醛之外的字段。
+#
+# 同一套云端接口服务多种机型，只有多参数机型才会返回这些键，单参数除醛仪
+# 往往整段缺失或恒为 0。所以实体不预先声明，而是「云端真的给了值才建」：
+# 单参数设备上不会多出空实体，多参数机型装同一个集成就能自动多出传感器。
+#
+# range 是合理区间，兼两个作用：0（= 未检测）不建实体；量纲明显不对
+# （例如温度被写成 250）也不建，宁可不显示也不要展示一个错数量级。
+ENV_SENSOR_SPECS: dict[str, dict[str, Any]] = {
+    "pm25": {
+        "name": "PM2.5",
+        # 单位这里只存 token，由 sensor.py 映射成 homeassistant.const 里的常量，
+        # 避免手写 "µg/m³" 时用错 micro sign / 希腊字母 μ 导致单位校验不认。
+        "unit": "ugm3",
+        "device_class": "pm25",
+        "range": (1, 2000),
+    },
+    "tvoc": {
+        "name": "TVOC",
+        # 云端没标注 TVOC 的量纲（µg/m³ 与 mg/m³ 在同类设备上都常见），
+        # 声明错的单位比不声明更糟，这里只显示原始数值。
+        # 下限取 0.001：既排除 0（未检测），也容纳 mg/m³ 口径的 0.0x 读数。
+        "unit": None,
+        "device_class": None,
+        "range": (0.001, 50000),
+    },
+    "co2": {
+        "name": "二氧化碳",
+        "unit": "ppm",
+        "device_class": "carbon_dioxide",
+        "range": (300, 20000),
+    },
+}
+
+
+def as_float(value) -> float | None:
+    """转 float；转不了返回 None（布尔值按无效处理，避免 True 变成 1.0）。"""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def has_env_value(spec: dict[str, Any], raw) -> bool:
+    """云端该字段存在、能转成数字、且落在合理区间内。"""
+    number = as_float(raw)
+    if number is None:
+        return False
+    low, high = spec["range"]
+    return low <= number <= high

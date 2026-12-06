@@ -1,4 +1,4 @@
-"""传感器：甲醛浓度（实时）、运行状态。"""
+"""传感器：甲醛浓度（实时）、运行状态、按云端返回情况自动生成的 PM2.5/TVOC/CO₂。"""
 from __future__ import annotations
 
 from typing import Any
@@ -8,9 +8,21 @@ from homeassistant.components.sensor import (
     SensorEntity,
     SensorStateClass,
 )
-from homeassistant.const import CONCENTRATION_MICROGRAMS_PER_CUBIC_METER, EntityCategory
-from homeassistant.core import HomeAssistant
+from homeassistant.const import EntityCategory
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+
+try:  # 新版 HA 把浓度/比例单位迁到 UnitOfDensity / UnitOfRatio，
+    # 旧的 CONCENTRATION_* 常量已标废弃（2027.8 移除），新版上别再用。
+    from homeassistant.const import UnitOfDensity, UnitOfRatio
+
+    _UG_PER_M3 = UnitOfDensity.MICROGRAMS_PER_CUBIC_METER
+    _PPM = UnitOfRatio.PARTS_PER_MILLION
+except ImportError:  # 老版本 HA 只有旧常量
+    from homeassistant.const import (
+        CONCENTRATION_MICROGRAMS_PER_CUBIC_METER as _UG_PER_M3,
+        CONCENTRATION_PARTS_PER_MILLION as _PPM,
+    )
 
 from . import ChuanglvjiaConfigEntry
 from .const import (
@@ -24,13 +36,22 @@ from .const import (
     ATTR_WORK_MODE_STATUS,
     ATTR_WORK_STATUS,
     DEFAULT_BEMFA_COMPAT,
+    ENV_SENSOR_SPECS,
     OPT_BEMFA_COMPAT,
     STRONG_WORK_MODE,
     WORK_MODES,
     as_bool,
+    as_float,
     as_int,
+    has_env_value,
 )
 from .entity import ChuanglvjiaDeviceEntity, async_setup_dynamic_entities
+
+# const.py 里只存单位 token，真正的单位字符串取自 HA 的常量，保证与设备类别校验一致
+_ENV_UNITS = {
+    "ugm3": _UG_PER_M3,
+    "ppm": _PPM,
+}
 
 
 async def async_setup_entry(
@@ -40,6 +61,22 @@ async def async_setup_entry(
 ) -> None:
     coordinator = entry.runtime_data.data_coordinator
     bemfa_compat = entry.options.get(OPT_BEMFA_COMPAT, DEFAULT_BEMFA_COMPAT)
+    # 已经建过的 (deviceCode, envKey)，防止每轮刷新重复添加
+    created_env: set[tuple[str, str]] = set()
+
+    def _env_entities(code: str) -> list[ChuanglvjiaEnvSensor]:
+        """云端这一轮真给了值，才为它建实体。"""
+        env = ((coordinator.data or {}).get(code) or {}).get("envView") or {}
+        entities: list[ChuanglvjiaEnvSensor] = []
+        for env_key, spec in ENV_SENSOR_SPECS.items():
+            if (code, env_key) in created_env:
+                continue
+            if not has_env_value(spec, env.get(env_key)):
+                continue
+            created_env.add((code, env_key))
+            entities.append(ChuanglvjiaEnvSensor(coordinator, code, env_key, spec))
+        return entities
+
     async_setup_dynamic_entities(
         entry,
         coordinator,
@@ -47,8 +84,20 @@ async def async_setup_entry(
         lambda code: [
             ChuanglvjiaStatusSensor(coordinator, code),
             ChuanglvjiaHchoSensor(coordinator, code, bemfa_compat),
+            *_env_entities(code),
         ],
     )
+
+    @callback
+    def _pick_up_env_later() -> None:
+        """首轮环境数据没拿到（云端抖动）时，后续轮次出现就补建。"""
+        new_entities: list[ChuanglvjiaEnvSensor] = []
+        for code in coordinator.data or {}:
+            new_entities.extend(_env_entities(code))
+        if new_entities:
+            async_add_entities(new_entities)
+
+    entry.async_on_unload(coordinator.async_add_listener(_pick_up_env_later))
 
 
 class ChuanglvjiaStatusSensor(ChuanglvjiaDeviceEntity, SensorEntity):
@@ -114,7 +163,7 @@ class ChuanglvjiaHchoSensor(ChuanglvjiaDeviceEntity, SensorEntity):
     """
 
     _attr_name = "甲醛浓度"
-    _attr_native_unit_of_measurement = CONCENTRATION_MICROGRAMS_PER_CUBIC_METER
+    _attr_native_unit_of_measurement = _UG_PER_M3
     _attr_state_class = SensorStateClass.MEASUREMENT
     entity_key = "hcho"
 
@@ -128,13 +177,7 @@ class ChuanglvjiaHchoSensor(ChuanglvjiaDeviceEntity, SensorEntity):
 
     @property
     def native_value(self) -> float | None:
-        env = self._env
-        if not env:
-            return None
-        try:
-            return float(env.get("hcho"))
-        except (TypeError, ValueError):
-            return None
+        return as_float((self._env or {}).get("hcho"))
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
@@ -142,7 +185,31 @@ class ChuanglvjiaHchoSensor(ChuanglvjiaDeviceEntity, SensorEntity):
         return {
             "云端更新时间": env.get("updateDate"),
             "newData": env.get("newData"),
-            "pm25": env.get("pm25"),
-            "tvoc": env.get("tvoc"),
-            "co2": env.get("co2"),
         }
+
+
+class ChuanglvjiaEnvSensor(ChuanglvjiaDeviceEntity, SensorEntity):
+    """环境数据里的其他指标（PM2.5 / TVOC / CO₂），口径见 ENV_SENSOR_SPECS。"""
+
+    def __init__(
+        self,
+        coordinator,
+        device_code: str,
+        env_key: str,
+        spec: dict[str, Any],
+    ) -> None:
+        # entity_key 决定 unique_id，必须在 super().__init__ 之前赋值
+        self.entity_key = env_key
+        self._spec = spec
+        super().__init__(coordinator, device_code)
+        self._attr_name = spec["name"]
+        if spec["unit"]:
+            self._attr_native_unit_of_measurement = _ENV_UNITS[spec["unit"]]
+            self._attr_state_class = SensorStateClass.MEASUREMENT
+        if spec["device_class"]:
+            self._attr_device_class = SensorDeviceClass(spec["device_class"])
+
+    @property
+    def native_value(self) -> float | None:
+        env = self._device.get("envView") or {}
+        return as_float(env.get(self.entity_key))
