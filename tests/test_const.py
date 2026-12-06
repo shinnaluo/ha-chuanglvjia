@@ -21,6 +21,7 @@ from const import (  # noqa: E402
     has_env_value,
     minutes_to_gear,
     parse_device_time,
+    parse_places,
     strong_payload,
 )
 
@@ -171,3 +172,27 @@ def test_env_specs_are_consistent():
         assert spec["unit"] in {None, "ugm3", "ppm"}
         if spec["unit"] is None:
             assert spec["device_class"] is None  # 没单位就不该声明 device_class
+
+
+def test_parse_places_drops_incomplete_rows():
+    """缺 id / 缺名称的条目要丢掉，否则下拉里会出现空字符串选项。"""
+    raw = [
+        {"id": 1, "name": "客厅"},
+        {"id": 2, "name": None},
+        {"id": None, "name": "卧室"},
+        {"id": 3},
+        "garbage",
+        {"id": 4, "name": "书房"},
+    ]
+    assert parse_places(raw) == {"1": "客厅", "4": "书房"}
+
+
+def test_parse_places_handles_empty():
+    assert parse_places(None) == {}
+    assert parse_places([]) == {}
+
+
+def test_parse_places_stringifies_ids():
+    """云端 id 有时是数字有时是字符串，统一成 str 才能和 placeId 对上。"""
+    assert parse_places([{"id": 12, "name": "阳台"}]) == {"12": "阳台"}
+    assert parse_places([{"id": "12", "name": "阳台"}]) == {"12": "阳台"}

@@ -11,13 +11,15 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .api import ChuanglvjiaApiError, ChuanglvjiaAuthError, ChuanglvjiaClient
+from .api import ChuanglvjiaApiError, ChuanglvjiaAuthError, ChuanglvjiaClient, ChuanglvjiaError
 from .const import (
     CONF_TOKEN,
     DEFAULT_SCAN_INTERVAL,
     DEVICE_LIST_TTL,
     DOMAIN,
+    PLACES_TTL,
     as_bool,
+    parse_places,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -40,8 +42,45 @@ class ChuanglvjiaDataCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]
         self._entry = entry
         self._devices: list[dict[str, Any]] = []
         self._devices_at = 0.0
+        self._places: dict[str, str] = {}
+        self._places_at = 0.0
         # 已经报警过的 (deviceCode, 项目)：同样的失败只 warning 一次
         self._reported: set[tuple[str, str]] = set()
+
+    @property
+    def places(self) -> dict[str, str]:
+        """位置 id → 名称（账号级，供「设备位置」选择器使用）。"""
+        return self._places
+
+    @property
+    def active_failures(self) -> list[str]:
+        """当前仍处于失败状态的项目，诊断时用来判断问题在云端还是设备。"""
+        return sorted(f"{scope}/{what}" for scope, what in self._reported)
+
+    async def async_places(self) -> dict[str, str]:
+        """带缓存地拉位置列表。
+
+        之前只在平台 setup 时拉一次：失败就一直空到重启，小程序里新增的位置
+        也永远不出现。现在按 TTL 刷新，失败时保留旧缓存并在下一轮重试。
+        """
+        now = time.monotonic()
+        if self._places and now - self._places_at <= PLACES_TTL:
+            return self._places
+        try:
+            places = await self.client.get_places()
+        except ChuanglvjiaError as err:
+            # 账号级请求，不针对某台设备，scope 用 * 占位
+            self._note_failure("*", "位置列表", err)
+            if self._places:
+                # 已经有旧列表就继续用，按 TTL 退避，别每轮都去撞失败的接口
+                self._places_at = now
+            return self._places
+        self._note_success("*", "位置列表")
+        parsed = parse_places(places)
+        if parsed:
+            self._places = parsed
+            self._places_at = now
+        return self._places
 
     async def _async_devices(self) -> list[dict[str, Any]]:
         """家庭 + 设备列表带缓存，避免每轮轮询都重拉（多设备时请求量线性增长）。"""
@@ -125,6 +164,8 @@ class ChuanglvjiaDataCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]
         except ChuanglvjiaApiError as err:
             raise UpdateFailed(str(err)) from err
 
+        # 顺带维护位置列表缓存（未过期不会真发请求，失败也不影响本轮数据）
+        await self.async_places()
         self._persist_token()
         return result
 

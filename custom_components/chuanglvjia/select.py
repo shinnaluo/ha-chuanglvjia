@@ -1,8 +1,6 @@
 """选择器：工作模式、设备位置。"""
 from __future__ import annotations
 
-import logging
-
 from homeassistant.components.select import SelectEntity
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
@@ -20,8 +18,6 @@ from .const import (
 )
 from .entity import ChuanglvjiaDeviceEntity, async_setup_dynamic_entities
 
-_LOGGER = logging.getLogger(__name__)
-
 
 async def async_setup_entry(
     hass: HomeAssistant,
@@ -29,22 +25,13 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     coordinator = entry.runtime_data.data_coordinator
-    client = entry.runtime_data.client
-    try:
-        places = await client.get_places()
-    except ChuanglvjiaError as err:
-        # 位置接口挂了不影响其余实体，只是「设备位置」下拉为空
-        _LOGGER.debug("位置列表拉取失败: %s", err)
-        places = []
-    place_map = {str(p.get("id")): p.get("name") for p in places if p.get("id")}
-
     async_setup_dynamic_entities(
         entry,
         coordinator,
         async_add_entities,
         lambda code: [
             ChuanglvjiaModeSelect(coordinator, code),
-            ChuanglvjiaPlaceSelect(coordinator, code, place_map),
+            ChuanglvjiaPlaceSelect(coordinator, code),
         ],
     )
 
@@ -82,31 +69,47 @@ class ChuanglvjiaModeSelect(ChuanglvjiaDeviceEntity, SelectEntity):
 
 
 class ChuanglvjiaPlaceSelect(ChuanglvjiaDeviceEntity, SelectEntity):
-    """设备放置位置（PUT /ae_oss/wx/device 修改 placeId）。"""
+    """设备放置位置（PUT /ae_oss/wx/device 修改 placeId）。
+
+    位置列表由协调器带 TTL 缓存：小程序里新增 / 改名后会在下一轮刷新自动出现，
+    不再需要重启 HA；列表拉取失败时选择器仍能显示设备当前的位置名。
+    """
 
     _attr_name = "设备位置"
     entity_key = "place"
 
-    def __init__(self, coordinator, device_code: str, place_map: dict[str, str]) -> None:
-        super().__init__(coordinator, device_code)
-        self._place_map = place_map
-
     @property
-    def options(self) -> list[str]:
-        return list(self._place_map.values())
+    def _place_map(self) -> dict[str, str]:
+        return self.coordinator.places
 
     @property
     def current_option(self) -> str | None:
-        place_id = str(self._device.get("placeId"))
-        return self._place_map.get(place_id)
+        place_id = self._device.get("placeId")
+        name = self._place_map.get(str(place_id)) if place_id is not None else None
+        # 列表没拉到、或该位置已从云端删除时，退回云端给的位置名，
+        # 至少让选择器显示设备现在的实际位置，而不是 unknown
+        return name or self._device.get("placeVal")
+
+    @property
+    def options(self) -> list[str]:
+        names = list(self._place_map.values())
+        current = self.current_option
+        # 当前值必须出现在选项里，否则前端下拉会显示不出选中项
+        if current and current not in names:
+            names.insert(0, current)
+        return names
 
     async def async_select_option(self, option: str) -> None:
+        device_id = self._device.get("id")
+        if not device_id:
+            return
         place_id = next(
             (pid for pid, name in self._place_map.items() if name == option), None
         )
-        device_id = self._device.get("id")
-        if place_id is None or not device_id:
-            return
+        if place_id is None:
+            raise HomeAssistantError(
+                "位置列表尚未加载完成或该位置已从云端删除，稍后重试"
+            )
         try:
             await self.coordinator.client.update_device(str(device_id), placeId=place_id)
         except ChuanglvjiaError as err:

@@ -27,6 +27,10 @@ COMMAND_SETTLE_DELAY = 1.5
 # 既省请求，也能降低触发厂商风控的概率。
 DEVICE_LIST_TTL = 900
 
+# 位置列表（id → 名称）缓存时长。位置是账号级字典，几乎不变；
+# 拉取失败时保留旧缓存并在下一轮重试，不再像以前那样"启动时拉一次，失败就一直空"。
+PLACES_TTL = 3600
+
 # 巴法云兼容：把甲醛传感器 device_class 伪装为 pm25（巴法云仅识别
 # temperature/humidity/illuminance/pm25/co2 五类）。关闭则不声明 device_class，
 # 因为 "hcho" 并非合法的 SensorDeviceClass，声明了 HA 会记 unknown device class 告警。
@@ -193,3 +197,13 @@ def has_env_value(spec: dict[str, Any], raw) -> bool:
         return False
     low, high = spec["range"]
     return low <= number <= high
+
+
+def parse_places(places) -> dict[str, str]:
+    """云端位置列表 → {id: 名称}。缺 id 或名称的条目直接丢弃，
+    否则选择器的选项里会出现空字符串 / None，前端下拉会错位。"""
+    return {
+        str(item.get("id")): str(item.get("name"))
+        for item in places or []
+        if isinstance(item, dict) and item.get("id") and item.get("name")
+    }
