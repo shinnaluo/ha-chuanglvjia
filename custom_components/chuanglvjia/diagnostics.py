@@ -24,6 +24,16 @@ def _mask(value: Any, keep: int = 4) -> str | None:
     return f"{text[:keep]}***{text[-2:]}"
 
 
+def _mask_device_code(code: Any) -> str:
+    """设备码只留后 6 位。
+
+    云端有几个接口只凭设备码就能读到环境数据（厂商侧未做鉴权），
+    诊断文件又常常被贴到 issue 里，完整设备码等于把家里的甲醛历史公开。
+    """
+    text = str(code or "")
+    return f"***{text[-6:]}" if len(text) > 6 else "***"
+
+
 def _entry_info(entry: ChuanglvjiaConfigEntry) -> dict[str, Any]:
     return {
         "title": entry.title,
@@ -58,7 +68,7 @@ async def async_get_config_entry_diagnostics(
 
     devices: dict[str, Any] = {}
     for code, data in (coordinator.data or {}).items():
-        devices[code] = {
+        devices[_mask_device_code(code)] = {
             "deviceConfig": data.get("deviceConfig"),
             "deviceStatus": data.get("deviceStatus"),
             "envView": data.get("envView"),
@@ -77,6 +87,7 @@ async def async_get_config_entry_diagnostics(
             else None
         ),
         "device_count": len(devices),
+        # 设备码已打码，见 _mask_device_code
         "device_codes": sorted(devices),
         "places_loaded": len(coordinator.places),
         # 现在仍在失败的项（* 表示账号级请求，如位置列表）

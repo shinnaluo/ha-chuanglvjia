@@ -7,7 +7,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import ChuanglvjiaConfigEntry
-from .const import STRONG_GEAR_MINUTES, strong_payload
+from .const import STRONG_GEAR_MINUTES
 from .entity import ChuanglvjiaDeviceEntity, async_setup_dynamic_entities
 
 
@@ -45,9 +45,9 @@ class ChuanglvjiaGearNumber(ChuanglvjiaDeviceEntity, NumberEntity):
         return self.gear
 
     async def async_set_native_value(self, value: float) -> None:
-        minutes = STRONG_GEAR_MINUTES.get(int(value))
-        if minutes is None:
+        # 走基类的统一入口：关机状态下会自动带上 openStatus，
+        # 否则云端只改档位不开机，界面显示已设档但设备不动。
+        gear = int(value)
+        if gear not in STRONG_GEAR_MINUTES:
             return
-        await self.async_send_command(
-            action="设置强效档位", **strong_payload(minutes)
-        )
+        await self.async_apply_strong_gear(gear, action="设置强效档位")

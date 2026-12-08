@@ -183,7 +183,7 @@ class ChuanglvjiaHchoSensor(ChuanglvjiaDeviceEntity, SensorEntity):
     def extra_state_attributes(self) -> dict[str, Any]:
         env = self._env or {}
         return {
-            "云端更新时间": env.get("updateDate"),
+            ATTR_UPDATE_TIME: env.get("updateDate"),
             "newData": env.get("newData"),
         }
 

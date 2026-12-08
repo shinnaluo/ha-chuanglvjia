@@ -23,6 +23,15 @@ MIN_SCAN_INTERVAL = 15
 # 下发指令后，等待设备把新状态写回云端的时间（秒）。
 COMMAND_SETTLE_DELAY = 1.5
 
+# 一轮轮询里最多同时发几个请求。并发能明显缩短多设备场景的整轮耗时
+# （原来一台设备两次请求串行，三台就要六次），但也别一次全打出去——
+# 厂商接口对突发请求敏感，这个数值是「够快」和「别惹风控」之间的折中。
+MAX_CONCURRENT_REQUESTS = 4
+
+# 离线设备每 N 轮才真查一次详情。设备离线是低频状态，每轮都拉等于白烧请求；
+# 代价是设备上线最多延迟这么久才被发现（第 1 轮仍然必查）。
+OFFLINE_POLL_EVERY = 5
+
 # 家庭 / 设备列表缓存时长（秒）。设备增减是低频事件，没必要每轮轮询都重拉，
 # 既省请求，也能降低触发厂商风控的概率。
 DEVICE_LIST_TTL = 900
@@ -244,3 +253,31 @@ def parse_places(places) -> dict[str, str]:
         for item in places or []
         if isinstance(item, dict) and item.get("id") and item.get("name")
     }
+
+
+def fallback_device_view(dev: dict[str, Any], previous: dict[str, Any]) -> dict[str, Any]:
+    """详情接口失败时，用设备列表里已有的字段顶上。
+
+    环境数据不在 device/list 里，只能沿用上一轮的，否则甲醛会掉回 unknown。
+    必须返回副本：device/list 的结果缓存 15 分钟，原地写会污染缓存。
+    """
+    view = dict(dev)
+    view["envView"] = previous.get("envView")
+    return view
+
+
+def keep_env_when_offline(
+    view: dict[str, Any], previous: dict[str, Any]
+) -> dict[str, Any]:
+    """设备离线时云端返回的必然是旧值，这次环境请求就是白跑的，直接沿用上次。"""
+    view["envView"] = view.get("envView") or previous.get("envView")
+    return view
+
+
+def should_query_offline_device(round_no: int) -> bool:
+    """离线设备这一轮是否需要真去查。
+
+    第 1 轮必查（要确认状态、也要拿到设备基本字段），之后每
+    OFFLINE_POLL_EVERY 轮查一次，中间直接沿用上一轮快照。
+    """
+    return round_no % OFFLINE_POLL_EVERY == 1

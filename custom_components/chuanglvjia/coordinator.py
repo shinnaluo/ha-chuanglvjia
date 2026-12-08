@@ -19,9 +19,13 @@ from .const import (
     DEFAULT_SCAN_INTERVAL,
     DEVICE_LIST_TTL,
     DOMAIN,
+    MAX_CONCURRENT_REQUESTS,
     PLACES_TTL,
     as_bool,
+    fallback_device_view,
+    keep_env_when_offline,
     parse_places,
+    should_query_offline_device,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -59,6 +63,10 @@ class ChuanglvjiaDataCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]
         self._locks: dict[str, asyncio.Lock] = {}
         # 指令后的延迟刷新任务，连续下指令时去抖成一次
         self._settle_task: asyncio.Task[None] | None = None
+        # 每台设备已轮询的轮次，用于给离线设备降频
+        self._rounds: dict[str, int] = {}
+        # 限制同时在飞的请求数，见 MAX_CONCURRENT_REQUESTS
+        self._semaphore = asyncio.Semaphore(MAX_CONCURRENT_REQUESTS)
 
     def device_lock(self, code: str) -> asyncio.Lock:
         """同一台设备的报文串行化。锁本身没有状态，按需创建即可。"""
@@ -191,43 +199,57 @@ class ChuanglvjiaDataCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]
         code = str(raw_code)
         previous = (self.data or {}).get(code) or {}
 
-        try:
-            view = await self.client.get_device_view(str(dev.get("id"))) or {}
-        except ChuanglvjiaApiError as err:
-            self._note_failure(code, "详情", err)
-            view = {}
-        else:
-            if view:
-                self._note_success(code, "详情")
+        # 离线设备降频：状态没变就没必要每轮都问一遍云端。
+        # 用上一轮快照里的 status 判断，比 15 分钟才更新一次的设备列表更准。
+        round_no = self._rounds.get(code, 0) + 1
+        self._rounds[code] = round_no
+        offline = as_bool(previous.get("status")) is False or as_bool(dev.get("status")) is False
+        if offline and previous and not should_query_offline_device(round_no):
+            _LOGGER.debug("设备 %s 离线，第 %s 轮跳过请求", code, round_no)
+            return code, previous
+
+        async with self._semaphore:
+            try:
+                view = await self.client.get_device_view(str(dev.get("id"))) or {}
+            except ChuanglvjiaApiError as err:
+                self._note_failure(code, "详情", err)
+                view = {}
             else:
-                self._note_failure(code, "详情", ChuanglvjiaApiError("云端返回空详情"))
+                if view:
+                    self._note_success(code, "详情")
+                else:
+                    self._note_failure(code, "详情", ChuanglvjiaApiError("云端返回空详情"))
 
-        if not view:
-            # 复制一份，绝不要把 envView 写回列表缓存里的原始字典
-            view = dict(dev)
-            # 详情拉失败时沿用上一轮的环境数据，别把甲醛显示打回 unknown
-            view["envView"] = previous.get("envView")
+            if not view:
+                view = fallback_device_view(dev, previous)
 
-        if as_bool(dev.get("status")) is False:
-            # 设备离线时云端返回的环境数据必然是旧值，这次请求就是白跑的
-            view["envView"] = view.get("envView") or previous.get("envView")
-            return code, view
+            if as_bool(dev.get("status")) is False:
+                # 设备离线时云端返回的环境数据必然是旧值，这次请求就是白跑的
+                return code, keep_env_when_offline(view, previous)
 
-        try:
-            view["envView"] = await self.client.get_env_view(code)
-        except ChuanglvjiaApiError as err:
-            self._note_failure(code, "环境数据", err)
-            view["envView"] = view.get("envView") or previous.get("envView")
-        else:
-            self._note_success(code, "环境数据")
+            try:
+                view["envView"] = await self.client.get_env_view(code)
+            except ChuanglvjiaApiError as err:
+                self._note_failure(code, "环境数据", err)
+                view["envView"] = view.get("envView") or previous.get("envView")
+            else:
+                self._note_success(code, "环境数据")
         return code, view
 
     async def _async_update_data(self) -> dict[str, dict[str, Any]]:
         try:
             devices = await self._async_devices()
+            # 并发拉取各设备，整体耗时从「设备数 × 单次往返」降到「一批往返」。
+            # 并发数由 _semaphore 兜住，不会一次把所有请求打出去。
+            results = await asyncio.gather(
+                *(self._async_device_data(dev) for dev in devices),
+                return_exceptions=True,
+            )
             result: dict[str, dict[str, Any]] = {}
-            for dev in devices:
-                item = await self._async_device_data(dev)
+            for item in results:
+                if isinstance(item, BaseException):
+                    # 认证失效要往上抛，其它设备的错误一并冒出去由外层归类
+                    raise item
                 if item is not None:
                     code, view = item
                     result[code] = view

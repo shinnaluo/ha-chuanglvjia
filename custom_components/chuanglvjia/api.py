@@ -13,6 +13,11 @@ _LOGGER = logging.getLogger(__name__)
 
 REQUEST_TIMEOUT = 20
 MAX_ERROR_BODY = 200
+# GET 偶发 502 / 超时不该让整轮轮询失败，退避后重试一次即可。
+RETRY_DELAY = 0.5
+# 登录接口返回这些字样时才算凭证问题；其余业务错误一律按临时故障处理，
+# 否则云端一次限流/维护就会把用户推进「需要重新认证」的流程。
+_CREDENTIAL_HINTS = ("手机号", "用户不存在", "未注册", "openId", "未授权", "账号")
 
 PATH_LOGIN = "/ae_oss/wx/user/oneKeyEmpower"
 PATH_HOME_LIST = "/ae_oss/wx/home/list"
@@ -33,7 +38,15 @@ class ChuanglvjiaAuthError(ChuanglvjiaError):
 
 
 class ChuanglvjiaApiError(ChuanglvjiaError):
-    """云端返回业务错误或网络失败。"""
+    """云端返回业务错误或网络失败。
+
+    retryable 标记「换一次可能就好了」的错误（超时、5xx、429），
+    GET 会据此自动重试；业务错误不重试，免得把无效请求刷成风控。
+    """
+
+    def __init__(self, message: str, *, retryable: bool = False) -> None:
+        super().__init__(message)
+        self.retryable = retryable
 
 
 class ChuanglvjiaClient:
@@ -65,6 +78,29 @@ class ChuanglvjiaClient:
         *,
         json_body: dict[str, Any] | None = None,
         with_token: bool = True,
+        retries: int = 0,
+    ) -> dict[str, Any]:
+        """发一次请求；retries>0 时对可重试错误做线性退避。"""
+        attempt = 0
+        while True:
+            try:
+                return await self._raw_request_once(
+                    method, path, json_body=json_body, with_token=with_token
+                )
+            except ChuanglvjiaApiError as err:
+                if attempt >= retries or not err.retryable:
+                    raise
+                attempt += 1
+                _LOGGER.debug("请求 %s 失败，第 %s 次重试: %s", path, attempt, err)
+                await asyncio.sleep(RETRY_DELAY * attempt)
+
+    async def _raw_request_once(
+        self,
+        method: str,
+        path: str,
+        *,
+        json_body: dict[str, Any] | None = None,
+        with_token: bool = True,
     ) -> dict[str, Any]:
         url = API_BASE + path
         headers: dict[str, str] = {
@@ -86,13 +122,16 @@ class ChuanglvjiaClient:
                 # 否则 json() 抛出的 ValueError 会绕过下面所有异常处理。
                 if resp.status != 200:
                     body = (await resp.text())[:MAX_ERROR_BODY]
-                    raise ChuanglvjiaApiError(f"HTTP {resp.status}: {body}")
+                    raise ChuanglvjiaApiError(
+                        f"HTTP {resp.status}: {body}",
+                        retryable=resp.status >= 500 or resp.status == 429,
+                    )
                 try:
                     data = await resp.json(content_type=None)
                 except ValueError as err:
                     raise ChuanglvjiaApiError("云端返回的不是合法 JSON") from err
         except (aiohttp.ClientError, asyncio.TimeoutError) as err:
-            raise ChuanglvjiaApiError(f"请求失败: {err}") from err
+            raise ChuanglvjiaApiError(f"请求失败: {err}", retryable=True) from err
 
         if not isinstance(data, dict):
             raise ChuanglvjiaApiError(f"响应格式异常: {data!r}")
@@ -105,12 +144,18 @@ class ChuanglvjiaClient:
         *,
         json_body: dict[str, Any] | None = None,
     ) -> Any:
-        data = await self._raw_request(method, path, json_body=json_body)
+        # 只重试 GET：sendIns 这类写操作重发会变成「同一条指令下发两次」。
+        retries = 1 if method == "GET" else 0
+        data = await self._raw_request(
+            method, path, json_body=json_body, retries=retries
+        )
         code = data.get("code")
         if code == 9:
             _LOGGER.info("token 已失效，自动重新登录")
             await self.login()
-            data = await self._raw_request(method, path, json_body=json_body)
+            data = await self._raw_request(
+                method, path, json_body=json_body, retries=retries
+            )
             code = data.get("code")
         if code == 9:
             raise ChuanglvjiaAuthError(data.get("message") or "请重新登录")
@@ -130,7 +175,12 @@ class ChuanglvjiaClient:
                 "POST", PATH_LOGIN, json_body=payload, with_token=False
             )
             if data.get("code") != 0:
-                raise ChuanglvjiaAuthError(data.get("message") or "登录失败")
+                message = str(data.get("message") or "登录失败")
+                # 只有明确指向凭证的问题才算认证失败；云端限流、维护这类
+                # 临时错误归 ApiError，让下一轮自然重试，而不是弹重认证。
+                if any(hint in message for hint in _CREDENTIAL_HINTS):
+                    raise ChuanglvjiaAuthError(message)
+                raise ChuanglvjiaApiError(f"登录失败: {message}", retryable=True)
             token = (data.get("data") or {}).get("sysUser", {}).get("token")
             if not token:
                 raise ChuanglvjiaAuthError("登录响应中没有 token")
@@ -144,23 +194,43 @@ class ChuanglvjiaClient:
         return list((data or {}).get("list") or [])
 
     async def get_devices(self) -> list[dict[str, Any]]:
-        """拉取全部家庭下的设备（device/list 必须带 homeId）。"""
+        """拉取全部家庭下的设备（device/list 必须带 homeId）。
+
+        家庭之间互不依赖，并发拉取；单个家庭失败不影响其他家庭，
+        但全部失败时抛错，让协调器保留上一轮的设备列表而不是清空。
+        """
         homes = await self.get_homes()
+        home_ids = [str(home["id"]) for home in homes if home.get("id")]
+        if not home_ids:
+            return []
+
+        pages = await asyncio.gather(
+            *(
+                self._request(
+                    "GET",
+                    f"{PATH_DEVICE_LIST}?pageCurrent=1&pageSize=50&homeId={home_id}",
+                )
+                for home_id in home_ids
+            ),
+            return_exceptions=True,
+        )
+
         result: list[dict[str, Any]] = []
         seen: set[str] = set()
-        for home in homes:
-            home_id = home.get("id")
-            if not home_id:
+        failures: list[BaseException] = []
+        for page in pages:
+            if isinstance(page, BaseException):
+                failures.append(page)
+                _LOGGER.debug("某个家庭的设备列表获取失败: %s", page)
                 continue
-            data = await self._request(
-                "GET",
-                f"{PATH_DEVICE_LIST}?pageCurrent=1&pageSize=50&homeId={home_id}",
-            )
-            for dev in (data or {}).get("list") or []:
+            for dev in (page or {}).get("list") or []:
                 code = dev.get("code")
                 if code and code not in seen:
                     seen.add(code)
                     result.append(dev)
+
+        if not result and failures:
+            raise ChuanglvjiaApiError(f"设备列表获取失败: {failures[0]}", retryable=True)
         return result
 
     async def get_device_view(self, device_id: str) -> dict[str, Any]:

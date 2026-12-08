@@ -12,6 +12,7 @@ from const import (  # noqa: E402
     CLIMATE_MODE_MAP,
     ENV_SENSOR_SPECS,
     MODE_SEND_PAYLOADS,
+    OFFLINE_POLL_EVERY,
     POWER_OFF_PAYLOAD,
     STRONG_GEAR_MINUTES,
     STRONG_WORK_MODE,
@@ -19,8 +20,11 @@ from const import (  # noqa: E402
     as_bool,
     as_float,
     as_int,
+    fallback_device_view,
     gear_from_fan_mode,
     has_env_value,
+    keep_env_when_offline,
+    should_query_offline_device,
     minutes_to_gear,
     parse_device_time,
     parse_places,
@@ -243,3 +247,53 @@ def test_gear_from_fan_mode_never_exceeds_real_gears():
     for raw in range(-5, 20):
         gear = gear_from_fan_mode(raw)
         assert gear is None or gear in STRONG_GEAR_MINUTES
+
+
+# ---- 轮询降级路径（原先埋在 coordinator 的 async 方法里，测不到）----
+
+
+def test_fallback_device_view_keeps_previous_env():
+    """详情接口失败时，甲醛不能掉回 unknown，要沿用上一轮的环境数据。"""
+    dev = {"code": "CJ1", "id": 7, "status": True}
+    previous = {"envView": {"hcho": 0.05}}
+    view = fallback_device_view(dev, previous)
+    assert view["envView"] == {"hcho": 0.05}
+    assert view["code"] == "CJ1"
+
+
+def test_fallback_device_view_does_not_mutate_cached_device():
+    """设备列表缓存 15 分钟，写回 envView 会污染缓存，必须返回副本。"""
+    dev = {"code": "CJ1"}
+    view = fallback_device_view(dev, {"envView": {"hcho": 1}})
+    view["status"] = "改过"
+    assert "envView" not in dev
+    assert "status" not in dev
+
+
+def test_fallback_device_view_handles_empty_previous():
+    assert fallback_device_view({"code": "CJ1"}, {})["envView"] is None
+
+
+def test_keep_env_when_offline_prefers_cloud_value():
+    """离线时若有新值（例如刚下发过）用新的，没有则沿用旧的。"""
+    view = {"envView": {"hcho": 0.02}}
+    assert keep_env_when_offline(view, {"envView": {"hcho": 0.09}})["envView"] == {
+        "hcho": 0.02
+    }
+    empty = {"envView": None}
+    assert keep_env_when_offline(empty, {"envView": {"hcho": 0.09}})["envView"] == {
+        "hcho": 0.09
+    }
+
+
+def test_should_query_offline_device_first_round():
+    """第一轮必须真查：要确认状态，也要拿到设备的基础字段。"""
+    assert should_query_offline_device(1) is True
+
+
+def test_should_query_offline_device_cadence():
+    """之后每 OFFLINE_POLL_EVERY 轮查一次，中间跳过。"""
+    queried = [n for n in range(1, 21) if should_query_offline_device(n)]
+    assert queried == [1, 6, 11, 16]
+    gaps = {b - a for a, b in zip(queried, queried[1:])}
+    assert gaps == {OFFLINE_POLL_EVERY}
