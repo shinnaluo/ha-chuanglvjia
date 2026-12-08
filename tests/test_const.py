@@ -9,8 +9,11 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "custom_components" / "chuanglvjia"))
 
 from const import (  # noqa: E402
+    BABY_WORK_MODE,
     CLIMATE_MODE_MAP,
+    CLIMATE_PRESET_BABY,
     ENV_SENSOR_SPECS,
+    HVAC_TO_WORK_MODE,
     MODE_SEND_PAYLOADS,
     OFFLINE_POLL_EVERY,
     POWER_OFF_PAYLOAD,
@@ -206,13 +209,22 @@ def test_parse_places_stringifies_ids():
 
 
 def test_climate_mode_map_covers_every_mode():
-    """每个工作模式都要有对应的 hvac_mode，否则 climate 实体上切不到那个模式。"""
+    """每个工作模式都要能在 climate 实体上显示出来，不能有落单的。"""
     assert set(CLIMATE_MODE_MAP) == set(WORK_MODES)
 
 
-def test_climate_mode_map_is_one_to_one():
-    """两个模式映射到同一个 hvac_mode 会导致回读时无法区分。"""
-    assert len(set(CLIMATE_MODE_MAP.values())) == len(CLIMATE_MODE_MAP)
+def test_baby_mode_is_auto_plus_preset_not_dry():
+    """母婴不是除湿：设备没有这个功能，硬映射成 dry 会让界面多出个假模式。"""
+    assert CLIMATE_MODE_MAP[BABY_WORK_MODE] == "auto"
+    assert "dry" not in CLIMATE_MODE_MAP.values()
+    assert CLIMATE_PRESET_BABY not in HVAC_TO_WORK_MODE
+
+
+def test_hvac_to_work_mode_never_points_at_baby():
+    """点「自动」必须进智能，不能因为反查顺序误进母婴。"""
+    assert HVAC_TO_WORK_MODE["auto"] == 0
+    assert HVAC_TO_WORK_MODE["fan_only"] == STRONG_WORK_MODE
+    assert BABY_WORK_MODE not in HVAC_TO_WORK_MODE.values()
 
 
 def test_climate_mode_map_uses_valid_hvac_modes():

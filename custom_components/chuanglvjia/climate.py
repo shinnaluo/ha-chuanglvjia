@@ -25,7 +25,10 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import ChuanglvjiaConfigEntry
 from .const import (
+    BABY_WORK_MODE,
     CLIMATE_MODE_MAP,
+    CLIMATE_PRESET_BABY,
+    HVAC_TO_WORK_MODE,
     MODE_SEND_PAYLOADS,
     POWER_OFF_PAYLOAD,
     STRONG_GEAR_MINUTES,
@@ -36,9 +39,11 @@ from .entity import ChuanglvjiaDeviceEntity, async_setup_dynamic_entities
 
 _LOGGER = logging.getLogger(__name__)
 
-# workMode ↔ HVACMode（映射表在 const.py，纯数据、可单测）
+# workMode → HVACMode（映射表在 const.py，纯数据、可单测）
 _MODE_TO_HVAC = {mode: HVACMode(hvac) for mode, hvac in CLIMATE_MODE_MAP.items()}
-_HVAC_TO_MODE = {hvac: mode for mode, hvac in CLIMATE_MODE_MAP.items()}
+# HVACMode → workMode 单独一张表：母婴在 _MODE_TO_HVAC 里也指向 auto，
+# 直接反查会得到 4，点「自动」就会误进母婴。
+_HVAC_TO_MODE = {HVACMode(hvac): mode for hvac, mode in HVAC_TO_WORK_MODE.items()}
 _FAN_MODES = [f"{gear}档" for gear in sorted(STRONG_GEAR_MINUTES)]
 
 
@@ -57,7 +62,12 @@ async def async_setup_entry(
 
 
 class ChuanglvjiaClimate(ChuanglvjiaDeviceEntity, ClimateEntity):
-    """开/关 + 智能·强效·母婴 + 强效档位 + 睡眠预设。
+    """设备的四种工作模式：智能 / 强效 / 母婴 / 睡眠。
+
+    HA 的 hvac_mode 只能用枚举值，前端文案是官方翻译（自动、仅送风），改不成中文；
+    所以模式拆成两类：智能、强效放 hvac_mode（自动、仅送风），
+    母婴、睡眠放 preset（预设名可以随便写，能原样显示「母婴」「睡眠」）。
+    档位只在强效下有意义，走 fan_mode（1–4 档）。
 
     与现有的 switch / select / fan 是**同一份云端状态的不同入口**，
     不存在独立状态：读的都是设备上报值，写的都是同一组报文。
@@ -74,12 +84,12 @@ class ChuanglvjiaClimate(ChuanglvjiaDeviceEntity, ClimateEntity):
 
     _attr_hvac_modes = [
         HVACMode.OFF,
-        HVACMode.AUTO,  # 智能
+        HVACMode.AUTO,  # 智能（母婴在这一档时靠预设区分）
         HVACMode.FAN_ONLY,  # 强效
-        HVACMode.DRY,  # 母婴
     ]
     _attr_fan_modes = _FAN_MODES
-    _attr_preset_modes = [PRESET_NONE, PRESET_SLEEP]
+    # 母婴是 workMode 4，睡眠是设备顶层 sleepMode 字段，两者都不占 hvac_mode
+    _attr_preset_modes = [PRESET_NONE, CLIMATE_PRESET_BABY, PRESET_SLEEP]
     _attr_supported_features = (
         ClimateEntityFeature.TURN_ON
         | ClimateEntityFeature.TURN_OFF
@@ -141,7 +151,11 @@ class ChuanglvjiaClimate(ChuanglvjiaDeviceEntity, ClimateEntity):
             # 关机后云端 sleepMode 不会自动清零，继续返回 sleep 会让米家
             # 显示「睡眠中」而设备实际已关，状态自相矛盾。
             return None
-        return PRESET_SLEEP if as_bool(self._device.get("sleepMode")) else PRESET_NONE
+        if as_bool(self._device.get("sleepMode")):
+            return PRESET_SLEEP
+        if self.work_mode == BABY_WORK_MODE:
+            return CLIMATE_PRESET_BABY
+        return PRESET_NONE
 
     # ---- 写 ----
 
@@ -178,8 +192,29 @@ class ChuanglvjiaClimate(ChuanglvjiaDeviceEntity, ClimateEntity):
         await self.async_apply_strong_gear(gear)
 
     async def async_set_preset_mode(self, preset_mode: str) -> None:
-        value = 1 if preset_mode == PRESET_SLEEP else 0
-        await self.async_send_command(action="设置睡眠模式", sleepMode=value)
+        """预设即设备的两种「附加模式」：母婴（workMode 4）与睡眠（sleepMode）。"""
+        if preset_mode == CLIMATE_PRESET_BABY:
+            payload = dict(MODE_SEND_PAYLOADS[BABY_WORK_MODE])
+            if as_bool(self._device_status.get("openStatus")) is not True:
+                payload["openStatus"] = 1
+            # 母婴与睡眠互斥：先清睡眠，再切模式，避免两个预设同时为真
+            if as_bool(self._device.get("sleepMode")):
+                await self.async_send_command(action="关闭睡眠模式", sleepMode=0)
+            await self.async_send_command(action="切换母婴模式", **payload)
+            return
+
+        if preset_mode == PRESET_SLEEP:
+            await self.async_send_command(action="设置睡眠模式", sleepMode=1)
+            return
+
+        # 选「无」：把睡眠关掉；若停在母婴，退回智能（强效保持不动，档位还有意义）
+        if as_bool(self._device.get("sleepMode")):
+            await self.async_send_command(action="关闭睡眠模式", sleepMode=0)
+        if self.work_mode == BABY_WORK_MODE:
+            payload = dict(MODE_SEND_PAYLOADS[0])
+            if as_bool(self._device_status.get("openStatus")) is not True:
+                payload["openStatus"] = 1
+            await self.async_send_command(action="切换工作模式", **payload)
 
     async def async_turn_on(self) -> None:
         # 判据用 openStatus 而不是 hvac_mode：未知模式时 hvac_mode 会兜底成

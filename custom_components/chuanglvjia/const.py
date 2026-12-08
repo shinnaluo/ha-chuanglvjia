@@ -99,16 +99,26 @@ POWER_OFF_PAYLOAD: dict[str, int] = {
 
 # climate 实体（给巴法云 / 米家 / 小爱用）的模式映射：workMode → HA HVACMode。
 #
-# 巴法云把小爱的指令翻译成「空调」协议：开关#模式#温度#风速#扫风，
-# 模式位 1自动 / 2制冷 / 3制热 / 4送风 / 5除湿 / 6睡眠 / 7节能
-# （cloud.bemfa.com/docs/src/speaker_mi.html）。这里挑语义最接近的三个：
-#   智能 → auto（自动）、强效 → fan_only（送风）、母婴 → dry（除湿）
-# 睡眠是设备顶层 sleepMode 字段，走 climate 的 preset（sleep），不占 hvac_mode。
+# HA 的 hvac_mode 只能取 HVACMode 枚举里的值，前端显示的是官方翻译（自动 / 仅送风…），
+# 自定义中文名会在 state 转换时被直接拒掉。所以这里只认两个语义对得上的：
+#   智能 → auto（自动）、强效 → fan_only（仅送风）
+# 设备没有「除湿」这项功能，以前把母婴硬塞成 dry，界面上会多出个不存在的除湿模式。
+# 母婴(4) 和睡眠一起放进 climate 的 preset —— preset 接受任意字符串，能显示中文。
 CLIMATE_MODE_MAP: dict[int, str] = {
     0: "auto",
     2: "fan_only",
-    4: "dry",
+    4: "auto",  # 母婴：模式位跟着智能走，具体由预设区分
 }
+
+# hvac_mode → workMode 的反向映射。母婴(4) 故意不在表里：它只能从预设切进去。
+HVAC_TO_WORK_MODE: dict[str, int] = {
+    "auto": 0,
+    "fan_only": STRONG_WORK_MODE,
+}
+
+BABY_WORK_MODE = 4
+# 预设名：sleep 用 HA 内置常量，前端翻成「睡眠」；母婴用中文原样显示。
+CLIMATE_PRESET_BABY = "母婴"
 
 
 def parse_device_time(raw) -> int | None:
