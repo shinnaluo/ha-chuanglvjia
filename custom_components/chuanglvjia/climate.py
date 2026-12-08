@@ -19,6 +19,7 @@ from homeassistant.components.climate import (
     HVACAction,
     HVACMode,
 )
+from homeassistant.const import UnitOfTemperature
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
@@ -64,6 +65,12 @@ class ChuanglvjiaClimate(ChuanglvjiaDeviceEntity, ClimateEntity):
 
     _attr_name = "空气净化"
     entity_key = "climate"
+
+    # HA 2026 起，climate 写状态时会无条件读取 min_temp/max_temp，而这两个默认值
+    # 要靠 native_temperature_unit 做单位换算。不声明单位 → AttributeError，
+    # 实体在加入的瞬间被丢掉，界面上什么也看不到（日志里是 Error adding entity）。
+    # 这里只给单位，不声明 TARGET_TEMPERATURE 特性，所以不会凭空长出调温能力。
+    _attr_native_temperature_unit = UnitOfTemperature.CELSIUS
 
     _attr_hvac_modes = [
         HVACMode.OFF,
