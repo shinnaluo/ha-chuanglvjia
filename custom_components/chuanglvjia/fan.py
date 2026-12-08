@@ -10,10 +10,8 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from . import ChuanglvjiaConfigEntry
 from .const import (
     MODE_SEND_PAYLOADS,
-    STRONG_GEAR_MINUTES,
     STRONG_WORK_MODE,
     as_bool,
-    strong_payload,
 )
 from .entity import ChuanglvjiaDeviceEntity, async_setup_dynamic_entities
 
@@ -75,7 +73,7 @@ class ChuanglvjiaStrongFan(ChuanglvjiaDeviceEntity, FanEntity):
     ) -> None:
         pct = kwargs.get("percentage", percentage)
         # 未指定档位时默认 4 档
-        await self._send_strong(_gear_from_percentage(pct) or 4)
+        await self.async_apply_strong_gear(_gear_from_percentage(pct) or 4)
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         await self.async_send_command(action="退出强效模式", **MODE_SEND_PAYLOADS[0])
@@ -87,11 +85,4 @@ class ChuanglvjiaStrongFan(ChuanglvjiaDeviceEntity, FanEntity):
         gear = _gear_from_percentage(percentage)
         if gear is None:
             return
-        await self._send_strong(gear)
-
-    async def _send_strong(self, gear: int) -> None:
-        payload = strong_payload(STRONG_GEAR_MINUTES[gear])
-        # 关机状态下切强效要先开机，否则云端只改模式不开机
-        if as_bool(self._device_status.get("openStatus")) is not True:
-            payload["openStatus"] = 1
-        await self.async_send_command(action="切换强效模式", **payload)
+        await self.async_apply_strong_gear(gear)

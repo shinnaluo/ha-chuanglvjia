@@ -9,6 +9,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "custom_components" / "chuanglvjia"))
 
 from const import (  # noqa: E402
+    CLIMATE_MODE_MAP,
     ENV_SENSOR_SPECS,
     MODE_SEND_PAYLOADS,
     POWER_OFF_PAYLOAD,
@@ -196,3 +197,18 @@ def test_parse_places_stringifies_ids():
     """云端 id 有时是数字有时是字符串，统一成 str 才能和 placeId 对上。"""
     assert parse_places([{"id": 12, "name": "阳台"}]) == {"12": "阳台"}
     assert parse_places([{"id": "12", "name": "阳台"}]) == {"12": "阳台"}
+
+
+def test_climate_mode_map_covers_every_mode():
+    """每个工作模式都要有对应的 hvac_mode，否则 climate 实体上切不到那个模式。"""
+    assert set(CLIMATE_MODE_MAP) == set(WORK_MODES)
+
+
+def test_climate_mode_map_is_one_to_one():
+    """两个模式映射到同一个 hvac_mode 会导致回读时无法区分。"""
+    assert len(set(CLIMATE_MODE_MAP.values())) == len(CLIMATE_MODE_MAP)
+
+
+def test_climate_mode_map_uses_valid_hvac_modes():
+    """只用 HA 内置且米家能识别的模式名，不自定义字符串。"""
+    assert set(CLIMATE_MODE_MAP.values()) <= {"auto", "cool", "heat", "dry", "fan_only"}

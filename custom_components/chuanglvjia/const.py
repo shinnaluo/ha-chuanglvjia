@@ -73,6 +73,19 @@ POWER_OFF_PAYLOAD: dict[str, int] = {
     "time": 0,
 }
 
+# climate 实体（给巴法云 / 米家 / 小爱用）的模式映射：workMode → HA HVACMode。
+#
+# 巴法云把小爱的指令翻译成「空调」协议：开关#模式#温度#风速#扫风，
+# 模式位 1自动 / 2制冷 / 3制热 / 4送风 / 5除湿 / 6睡眠 / 7节能
+# （cloud.bemfa.com/docs/src/speaker_mi.html）。这里挑语义最接近的三个：
+#   智能 → auto（自动）、强效 → fan_only（送风）、母婴 → dry（除湿）
+# 睡眠是设备顶层 sleepMode 字段，走 climate 的 preset（sleep），不占 hvac_mode。
+CLIMATE_MODE_MAP: dict[int, str] = {
+    0: "auto",
+    2: "fan_only",
+    4: "dry",
+}
+
 
 def parse_device_time(raw) -> int | None:
     """云端 deviceConfig.time 为 HH:MM 四位字符串（"0030"→30）或分钟数。"""

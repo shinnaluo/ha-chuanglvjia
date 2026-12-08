@@ -17,10 +17,13 @@ from .const import (
     COMMAND_SETTLE_DELAY,
     DOCUMENTATION_URL,
     DOMAIN,
+    STRONG_GEAR_MINUTES,
     STRONG_WORK_MODE,
+    as_bool,
     as_int,
     minutes_to_gear,
     parse_device_time,
+    strong_payload,
 )
 from .coordinator import ChuanglvjiaDataCoordinator
 
@@ -104,6 +107,20 @@ class ChuanglvjiaDeviceEntity(CoordinatorEntity[ChuanglvjiaDataCoordinator]):
         except ChuanglvjiaError as err:
             raise HomeAssistantError(f"{action}失败: {err}") from err
         await self.async_settle_and_refresh()
+
+    async def async_apply_strong_gear(
+        self, gear: int, *, action: str = "切换强效模式"
+    ) -> None:
+        """进入强效模式并设到指定档位；关机状态下顺带开机。
+
+        风扇实体的开/调速和 climate 实体的风速档位写的是同一组字段，
+        原先只在 fan.py 里实现过一遍，收敛到这里。
+        """
+        payload = strong_payload(STRONG_GEAR_MINUTES[gear])
+        if as_bool(self._device_status.get("openStatus")) is not True:
+            # 关机时云端只改模式不开机，必须显式带 openStatus
+            payload["openStatus"] = 1
+        await self.async_send_command(action=action, **payload)
 
 
 @callback
