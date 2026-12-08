@@ -1,7 +1,6 @@
 """设备实体基类 + 动态实体注册的公共样板。"""
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Callable
 from typing import Any
 
@@ -14,7 +13,6 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .api import ChuanglvjiaError
 from .const import (
-    COMMAND_SETTLE_DELAY,
     DOCUMENTATION_URL,
     DOMAIN,
     STRONG_GEAR_MINUTES,
@@ -88,25 +86,24 @@ class ChuanglvjiaDeviceEntity(CoordinatorEntity[ChuanglvjiaDataCoordinator]):
             info["sw_version"] = dev["firmwareVersion"]
         return info
 
-    async def async_settle_and_refresh(self) -> None:
-        """等设备把新状态写回云端，再主动拉一次。
-
-        用 async_refresh 而不是 async_request_refresh：后者受 10 秒防抖冷却限制，
-        刚轮询完就点按钮时请求会被直接丢弃，界面停在旧状态直到下个周期。
-        """
-        await asyncio.sleep(COMMAND_SETTLE_DELAY)
-        await self.coordinator.async_refresh()
-
     async def async_send_command(self, *, action: str, **fields: Any) -> None:
-        """下发指令 → 等设备回写 → 主动拉一次云端状态。
+        """下发指令，立刻返回；真实状态由后台刷新补回。
+
+        三件事都在这一个入口上收口：
+        1. 同一台设备的指令串行——四个入口 + 巴法云并发时，报文不会交错
+           成「只生效一半」（温控器一次要发 openStatus 和 workMode 两组字段）。
+        2. 乐观更新——把刚发的字段写进本地快照，界面和小爱不用干等两秒。
+        3. 后台延迟刷新——等设备写回云端再拉真实值，连续下指令只刷一次。
 
         异常统一转成 HomeAssistantError，前端才能弹出可读的错误而不是 Unknown error。
         """
-        try:
-            await self.coordinator.client.send_ins(self.device_code, **fields)
-        except ChuanglvjiaError as err:
-            raise HomeAssistantError(f"{action}失败: {err}") from err
-        await self.async_settle_and_refresh()
+        async with self.coordinator.device_lock(self.device_code):
+            try:
+                await self.coordinator.client.send_ins(self.device_code, **fields)
+            except ChuanglvjiaError as err:
+                raise HomeAssistantError(f"{action}失败: {err}") from err
+            self.coordinator.apply_optimistic(self.device_code, fields)
+        self.coordinator.schedule_settle_refresh()
 
     async def async_apply_strong_gear(
         self, gear: int, *, action: str = "切换强效模式"

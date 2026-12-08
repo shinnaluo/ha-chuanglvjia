@@ -1,6 +1,7 @@
 """数据更新协调器。"""
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from datetime import timedelta
@@ -13,6 +14,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 
 from .api import ChuanglvjiaApiError, ChuanglvjiaAuthError, ChuanglvjiaClient, ChuanglvjiaError
 from .const import (
+    COMMAND_SETTLE_DELAY,
     CONF_TOKEN,
     DEFAULT_SCAN_INTERVAL,
     DEVICE_LIST_TTL,
@@ -23,6 +25,12 @@ from .const import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+
+# 下发报文的字段各属于哪一层，乐观更新时按这里归位。
+# openStatus / workModeStatus / childrenLockStatus 在 deviceStatus，
+# workMode / time(档位编码) 在 deviceConfig，sleepMode 在设备顶层。
+_STATUS_FIELDS = frozenset({"openStatus", "workModeStatus", "childrenLockStatus"})
+_CONFIG_FIELDS = frozenset({"workMode", "time"})
 
 
 class ChuanglvjiaDataCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
@@ -46,6 +54,70 @@ class ChuanglvjiaDataCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]
         self._places_at = 0.0
         # 已经报警过的 (deviceCode, 项目)：同样的失败只 warning 一次
         self._reported: set[tuple[str, str]] = set()
+        # 每台设备一把指令锁：四个入口（开关/选择器/风扇/温控器）+
+        # 巴法云并发下发时，报文必须串行，否则会交错成「只生效一半」。
+        self._locks: dict[str, asyncio.Lock] = {}
+        # 指令后的延迟刷新任务，连续下指令时去抖成一次
+        self._settle_task: asyncio.Task[None] | None = None
+
+    def device_lock(self, code: str) -> asyncio.Lock:
+        """同一台设备的报文串行化。锁本身没有状态，按需创建即可。"""
+        lock = self._locks.get(code)
+        if lock is None:
+            lock = self._locks[code] = asyncio.Lock()
+        return lock
+
+    def apply_optimistic(self, code: str, fields: dict[str, Any]) -> None:
+        """把刚下发的字段先写进本地快照，界面立即响应。
+
+        只是临时覆盖：设备把新状态写回云端后，schedule_settle_refresh
+        拉到的真实值会把它替换掉。字段层级按 _STATUS_FIELDS / _CONFIG_FIELDS 归位，
+        认不出的落到设备顶层（sleepMode 就是这一层）。
+        """
+        data = dict(self.data or {})
+        item = dict(data.get(code) or {})
+        if not item:
+            return
+        status = dict(item.get("deviceStatus") or {})
+        config = dict(item.get("deviceConfig") or {})
+        for key, value in fields.items():
+            if key in _STATUS_FIELDS:
+                status[key] = value
+            elif key in _CONFIG_FIELDS:
+                config[key] = value
+            else:
+                item[key] = value
+        item["deviceStatus"] = status
+        item["deviceConfig"] = config
+        data[code] = item
+        self.async_set_updated_data(data)
+
+    def schedule_settle_refresh(self) -> None:
+        """指令下发后延迟刷新一次，等设备把新状态写回云端。
+
+        以前这里是 await sleep(1.5) + refresh，整个 service call 被阻塞
+        两秒左右；巴法云是同步等 service 返回的，小爱那边就成了「说完要停
+        两秒才应声」。现在改成后台任务，而且连续下指令只刷新一次。
+        """
+        if self._settle_task is not None and not self._settle_task.done():
+            self._settle_task.cancel()
+        self._settle_task = self.hass.async_create_task(self._async_settle_refresh())
+
+    async def _async_settle_refresh(self) -> None:
+        try:
+            await asyncio.sleep(COMMAND_SETTLE_DELAY)
+            await self.async_refresh()
+        except asyncio.CancelledError:
+            # 被下一条指令顶掉，交给新任务收尾
+            raise
+        except Exception:  # noqa: BLE001 - 后台任务里的异常必须自己吞掉，否则只留下一条 traceback
+            _LOGGER.exception("指令后的延迟刷新失败")
+
+    def async_cancel_pending_refresh(self) -> None:
+        """卸载时取消未完成的刷新，避免 entry 已经没了还在跑。"""
+        if self._settle_task is not None and not self._settle_task.done():
+            self._settle_task.cancel()
+        self._settle_task = None
 
     @property
     def places(self) -> dict[str, str]:

@@ -120,6 +120,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ChuanglvjiaConfigEntry) 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ChuanglvjiaConfigEntry) -> bool:
     """卸载配置项。"""
+    runtime = getattr(entry, "runtime_data", None)
+    if runtime is not None:
+        # 指令后的延迟刷新是后台任务，卸载时先取消，别让它拿着已失效的 entry 跑
+        runtime.data_coordinator.async_cancel_pending_refresh()
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
 
 

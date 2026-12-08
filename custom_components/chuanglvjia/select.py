@@ -114,4 +114,5 @@ class ChuanglvjiaPlaceSelect(ChuanglvjiaDeviceEntity, SelectEntity):
             await self.coordinator.client.update_device(str(device_id), placeId=place_id)
         except ChuanglvjiaError as err:
             raise HomeAssistantError(f"修改设备位置失败: {err}") from err
-        await self.async_settle_and_refresh()
+        # 位置改动不是下发报文，没有可乐观覆盖的字段，等设备写回后拉一次即可
+        self.coordinator.schedule_settle_refresh()
