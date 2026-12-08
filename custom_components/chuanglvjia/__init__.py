@@ -18,10 +18,13 @@ from .const import (
     CONF_PHONE,
     CONF_TOKEN,
     DEFAULT_BIND_NAME,
+    DEFAULT_PUSH_ENABLED,
     DEFAULT_SCAN_INTERVAL,
+    OPT_PUSH_ENABLED,
     OPT_SCAN_INTERVAL,
 )
 from .coordinator import ChuanglvjiaDataCoordinator
+from .push import ChuanglvjiaPushClient
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -110,6 +113,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: ChuanglvjiaConfigEntry) 
 
     entry.runtime_data = ChuanglvjiaRuntimeData(client, data_coordinator, options)
 
+    # 实时推送：甲醛数据从 60 秒一轮的轮询换成云端 3 秒级下发。
+    # 轮询照旧保留——推送是小程序私有长连接，失效时不能让实体跟着僵住。
+    if options.get(OPT_PUSH_ENABLED, DEFAULT_PUSH_ENABLED):
+        pusher = ChuanglvjiaPushClient(
+            session,
+            data_coordinator.async_handle_push,
+            codes=data_coordinator.device_codes,
+        )
+        data_coordinator.async_set_pusher(pusher)
+        await pusher.async_start()
+
     # 必须早于平台加载：先改名，再按新 unique_id 认领已有注册项
     _async_migrate_unique_ids(hass, entry)
 
@@ -124,6 +138,9 @@ async def async_unload_entry(hass: HomeAssistant, entry: ChuanglvjiaConfigEntry)
     if runtime is not None:
         # 指令后的延迟刷新是后台任务，卸载时先取消，别让它拿着已失效的 entry 跑
         runtime.data_coordinator.async_cancel_pending_refresh()
+        pusher = runtime.data_coordinator.pusher
+        if pusher is not None:
+            await pusher.async_stop()
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
 
 

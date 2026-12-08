@@ -96,5 +96,17 @@ async def async_get_config_entry_diagnostics(
             str(coordinator.last_exception) if coordinator.last_exception else None
         ),
     }
+    pusher = coordinator.pusher
+    result["push"] = {
+        "enabled": pusher is not None,
+        "url": pusher.url if pusher is not None else None,
+        "connected": pusher.connected if pusher is not None else None,
+        # 设备码不落诊断文件，只报订阅数量
+        "subscribed_devices": len(pusher.codes) if pusher is not None else 0,
+        "messages": pusher.message_count if pusher is not None else 0,
+        "last_message_age_s": pusher.last_message_age if pusher is not None else None,
+        "reconnects": pusher.reconnect_count if pusher is not None else 0,
+        "last_error": pusher.last_error if pusher is not None else None,
+    }
     result["devices"] = devices
     return result

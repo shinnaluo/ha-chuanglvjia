@@ -35,6 +35,7 @@
         "title": "Integration options",
         "data": {
           "scan_interval": "Device polling interval (seconds)",
+          "push_enabled": "Real-time push (formaldehyde over WebSocket, ~3 s; polling stays on as fallback)",
           "bemfa_compat": "Fake HCHO as PM2.5 device class (bemfa-compatible without patching; shows as PM2.5). Off = custom hcho class."
         }
       }

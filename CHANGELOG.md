@@ -1,5 +1,31 @@
 # 更新日志
 
+## 0.11.0 - 2026-12-08
+
+### 新功能：甲醛实时推送
+
+- **甲醛浓度改走云端 WebSocket，实测约 3 秒一帧**（此前是 60 秒一轮的轮询）。地址 `wss://air.chuanglvjia.cn/ae_ins/hchoWebSocket`：连上后发 `{"keys": ["设备码", ...]}` 订阅，每 120 秒发文本 `1` 作应用层心跳，云侧按 `{"id": .., "object": {"hcho": ..}, "subType": 2}` 下行。多台设备共用一条连接。
+- **推送与轮询并存，互不干扰**。推送只刷新甲醛这类实时值；`openStatus` / `workMode` / 档位、离线判断仍由轮询负责。推送走 `async_update_listeners()` 而不是 `async_set_updated_data()` —— 后者会重置轮询计时器，3 秒一帧会让 60 秒那一轮永远轮不到，开关状态就僵住了。
+- **断线自愈**：2 秒起、翻倍退避到 60 秒重连；轮询发现设备增减时自动断开，用新的设备码重订阅。
+- 选项新增「实时推送」开关，默认开启；关掉即回到纯轮询。
+
+### 协议怎么来的
+
+Reqable / Fiddler 抓不到小程序 API：微信桌面版小程序的 `wx.request` 走微信原生网络栈，不认系统代理（Chromium 的 NetworkService 只管页面本身）。改从本机取证：
+
+1. 小程序运行日志 `applet\local\<appid>\usr\miniprogramLog\log1` 里直接有 `wx.connectSocket` / `wx.onSocketMessage` / `wx.sendSocketMessage`，且 120 秒一次 —— 那是心跳，不是轮询；首屏那批 `wx.request` 之后就再没有 HTTP 请求。
+2. `applet\packages\<appid>\<version>\__APP__.wxapkg`（`V1MMWX` 格式）用 PBKDF2（密钥=appid，salt=`saltiest`，1000 轮）解开头 1024 字节、其余按 appid 倒数第二个字符异或，得到明文 JS 后拿到地址、订阅报文、心跳与帧结构。
+3. 实连验证：订阅后 3 秒一帧，`object.hcho` 单位即 μg/m³，与 `environmentalData/view` 的 `hcho` 同量纲。
+
+完整步骤已写进 README「实时推送」，厂商改协议时可按此复现。
+
+### 其它
+
+- 诊断新增 `push` 段：是否启用、是否已连接、订阅设备数（不落设备码）、累计帧数、距上一帧秒数、重连次数、最近一次错误。
+- `manifest.json` 的 `iot_class` 由 `cloud_polling` 改为 `cloud_push`（轮询仍保留作兜底）。
+- 新增 14 条推送帧解析单测（真实帧、数字设备码、`subType` 非数据帧、截断 JSON、非字符串输入等），总数 96 → 110。
+- 顺带确认：同一份代码里的 `ae_ins/envWebSocket`（承载 `hcho`/`pressure`/`tem`/`wet`）对本机型 5 分钟内零输出 —— 该机型没有温湿度气压模块，故未接入。
+
 ## 0.10.0 - 2026-12-08
 
 ### 性能与稳定性

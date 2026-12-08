@@ -28,6 +28,7 @@ from const import (  # noqa: E402
     minutes_to_gear,
     parse_device_time,
     parse_places,
+    parse_push_payload,
     strong_payload,
 )
 
@@ -297,3 +298,43 @@ def test_should_query_offline_device_cadence():
     assert queried == [1, 6, 11, 16]
     gaps = {b - a for a, b in zip(queried, queried[1:])}
     assert gaps == {OFFLINE_POLL_EVERY}
+
+
+# ── WebSocket 推送帧解析（协议见 README「实时推送」）──
+
+
+def test_parse_push_payload_real_frame():
+    """实测帧：{"id":设备码,"object":{"hcho":25,"newData":false},"subType":2,"type":1}。"""
+    text = '{"id":"B0000E07C007B1E","object":{"hcho":25,"newData":false},"subType":2,"type":1}'
+    parsed = parse_push_payload(text)
+    assert parsed is not None
+    code, data = parsed
+    assert code == "B0000E07C007B1E"
+    assert data["hcho"] == 25
+
+
+def test_parse_push_payload_accepts_numeric_id():
+    """服务端若把设备码当数字下发，也要能转成字符串（快照的 key 是 str）。"""
+    parsed = parse_push_payload('{"id":123456,"object":{"hcho":31},"subType":2}')
+    assert parsed == ("123456", {"hcho": 31})
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"id":"CJ1","object":{"lampEffect":1},"subType":1}',  # 模式/灯效变更，不是环境数据
+        '{"id":"CJ1","object":{},"subType":3}',  # 离线通知
+        '{"id":"CJ1","object":{"hcho":1},"subType":"x"}',  # subType 不是数字
+        '{"id":"","object":{"hcho":1},"subType":2}',  # 缺设备码
+        '{"object":{"hcho":1},"subType":2}',  # 没有 id
+        '{"id":"CJ1","object":"x","subType":2}',  # object 不是对象
+        '{"id":"CJ1","object":{"hcho":1},"subType":2',  # 截断的 JSON
+        "[1,2,3]",
+        "",
+        None,
+        1,
+        b"bytes",
+    ],
+)
+def test_parse_push_payload_rejects_bad_frames(text):
+    assert parse_push_payload(text) is None

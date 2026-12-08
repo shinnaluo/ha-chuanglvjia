@@ -67,6 +67,47 @@ class ChuanglvjiaDataCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]
         self._rounds: dict[str, int] = {}
         # 限制同时在飞的请求数，见 MAX_CONCURRENT_REQUESTS
         self._semaphore = asyncio.Semaphore(MAX_CONCURRENT_REQUESTS)
+        # 云端推送长连接（可选，见 push.py）
+        self._pusher: Any | None = None
+
+    @property
+    def pusher(self) -> Any | None:
+        return self._pusher
+
+    def async_set_pusher(self, pusher: Any | None) -> None:
+        self._pusher = pusher
+
+    @property
+    def device_codes(self) -> list[str]:
+        """当前快照里的设备码，推送订阅用。"""
+        return [str(code) for code in (self.data or {})]
+
+    def async_handle_push(self, code: str, values: dict[str, Any]) -> None:
+        """把推送帧并进环境数据，只通知实体，不动轮询计时器。
+
+        这里不能用 async_set_updated_data：它会重置 update_interval 的计时，
+        3 秒一帧的推送会让 60 秒的轮询永远轮不到，开关状态/档位就全僵住了。
+        推送只带甲醛这类实时值，状态字段仍然由轮询负责。
+        """
+        data = self.data or {}
+        item = data.get(code)
+        if not item or not values:
+            return
+        env = dict(item.get("envView") or {})
+        changed = False
+        for key, value in values.items():
+            if env.get(key) == value:
+                continue
+            if not isinstance(value, (int, float, str, bool)) and value is not None:
+                # 嵌套结构不属于环境数据，别塞进实体属性
+                continue
+            env[key] = value
+            changed = True
+        if not changed:
+            return
+        item["envView"] = env
+        self.async_update_listeners()
+
 
     def device_lock(self, code: str) -> asyncio.Lock:
         """同一台设备的报文串行化。锁本身没有状态，按需创建即可。"""
@@ -261,7 +302,19 @@ class ChuanglvjiaDataCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]
         # 顺带维护位置列表缓存（未过期不会真发请求，失败也不影响本轮数据）
         await self.async_places()
         self._persist_token()
+        self._sync_push_codes(result)
         return result
+
+    def _sync_push_codes(self, data: dict[str, dict[str, Any]]) -> None:
+        """设备增减后同步推送订阅，别让新设备一直靠轮询、旧设备空订阅。"""
+        pusher = self._pusher
+        if pusher is None:
+            return
+        codes = sorted(data)
+        if codes == pusher.codes:
+            return
+        # 重订阅要断连重连，不能在轮询里 await，扔给后台任务
+        self.hass.async_create_task(pusher.async_update_codes(codes))
 
     def _persist_token(self) -> None:
         """token 轮换后写回 entry.data（update listener 不会因此重载集成）。"""

@@ -35,6 +35,7 @@
         "title": "集成选项",
         "data": {
           "scan_interval": "设备状态轮询间隔（秒）",
+          "push_enabled": "实时推送（甲醛走 WebSocket，约 3 秒一帧；轮询保留作兜底）",
           "bemfa_compat": "甲醛伪装为PM2.5（巴法云免补丁兼容，显示为PM2.5；关闭则用自定义hcho类别）"
         }
       }

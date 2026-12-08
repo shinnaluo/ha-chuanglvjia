@@ -1,6 +1,7 @@
 """常量定义。"""
 from __future__ import annotations
 
+import json
 from typing import Any
 
 DOMAIN = "chuanglvjia"
@@ -39,6 +40,20 @@ DEVICE_LIST_TTL = 900
 # 位置列表（id → 名称）缓存时长。位置是账号级字典，几乎不变；
 # 拉取失败时保留旧缓存并在下一轮重试，不再像以前那样"启动时拉一次，失败就一直空"。
 PLACES_TTL = 3600
+
+# ── 云端 WebSocket 推送（协议逆向自官方小程序，见 README「实时推送」）──
+# 小程序用 wss://air.chuanglvjia.cn/ae_ins/hchoWebSocket 订阅甲醛数据：
+# 连上后发 {"keys": ["设备码", ...]}，之后每 120 秒发一个字面量 "1" 当应用层心跳，
+# 服务端按 {"id": 设备码, "object": {...}, "subType": 2, "type": 1} 下行，约 3 秒一帧。
+# 注意：这是小程序自己的长连接，不是公开文档接口，厂商随时可能改，所以要留轮询兜底。
+PUSH_URL = "wss://air.chuanglvjia.cn/ae_ins/hchoWebSocket"
+PUSH_HEARTBEAT_INTERVAL = 120
+PUSH_SUBTYPE_DATA = 2
+# 断线重连：2 秒起、翻倍退避到 60 秒，连上即归零
+PUSH_RECONNECT_MIN = 2
+PUSH_RECONNECT_MAX = 60
+OPT_PUSH_ENABLED = "push_enabled"
+DEFAULT_PUSH_ENABLED = True
 
 # 巴法云兼容：把甲醛传感器 device_class 伪装为 pm25（巴法云仅识别
 # temperature/humidity/illuminance/pm25/co2 五类）。关闭则不声明 device_class，
@@ -281,3 +296,27 @@ def should_query_offline_device(round_no: int) -> bool:
     OFFLINE_POLL_EVERY 轮查一次，中间直接沿用上一轮快照。
     """
     return round_no % OFFLINE_POLL_EVERY == 1
+
+
+def parse_push_payload(text: Any) -> tuple[str, dict[str, Any]] | None:
+    """解析一帧下行推送，返回 (设备码, 数据)；不是数据帧或解析失败返回 None。
+
+    小程序侧只有 subType==2 是数据帧（1 是模式/灯效变更，3 是离线），
+    其余帧一律忽略，免得把控制字段当环境数据写进实体。
+    """
+    if not isinstance(text, str) or not text:
+        return None
+    try:
+        payload = json.loads(text)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    if as_int(payload.get("subType")) != PUSH_SUBTYPE_DATA:
+        return None
+    code = payload.get("id")
+    data = payload.get("object")
+    if not code or not isinstance(data, dict):
+        return None
+    return str(code), data
+

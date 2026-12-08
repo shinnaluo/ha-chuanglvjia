@@ -27,10 +27,12 @@ from .const import (
     CONF_TOKEN,
     DEFAULT_BEMFA_COMPAT,
     DEFAULT_BIND_NAME,
+    DEFAULT_PUSH_ENABLED,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
     MIN_SCAN_INTERVAL,
     OPT_BEMFA_COMPAT,
+    OPT_PUSH_ENABLED,
     OPT_SCAN_INTERVAL,
 )
 
@@ -157,7 +159,7 @@ class ChuanglvjiaConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class ChuanglvjiaOptionsFlow(OptionsFlow):
-    """选项：轮询间隔、巴法云兼容。"""
+    """选项：轮询间隔、实时推送、巴法云兼容。"""
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
@@ -172,6 +174,12 @@ class ChuanglvjiaOptionsFlow(OptionsFlow):
                         OPT_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL
                     ),
                 ): vol.All(vol.Coerce(int), vol.Range(min=MIN_SCAN_INTERVAL, max=600)),
+                vol.Required(
+                    OPT_PUSH_ENABLED,
+                    default=self.config_entry.options.get(
+                        OPT_PUSH_ENABLED, DEFAULT_PUSH_ENABLED
+                    ),
+                ): bool,
                 vol.Required(
                     OPT_BEMFA_COMPAT,
                     default=self.config_entry.options.get(
