@@ -19,6 +19,7 @@ from const import (  # noqa: E402
     as_bool,
     as_float,
     as_int,
+    gear_from_fan_mode,
     has_env_value,
     minutes_to_gear,
     parse_device_time,
@@ -212,3 +213,33 @@ def test_climate_mode_map_is_one_to_one():
 def test_climate_mode_map_uses_valid_hvac_modes():
     """只用 HA 内置且米家能识别的模式名，不自定义字符串。"""
     assert set(CLIMATE_MODE_MAP.values()) <= {"auto", "cool", "heat", "dry", "fan_only"}
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("1档", 1),
+        ("2档", 2),
+        ("4档", 4),
+        ("2", 2),
+        ("风速3档", 3),
+        ("5档", 4),  # 小爱风速 1–5，设备只有 4 档：夹到最高档，不能静默丢弃
+        ("5", 4),
+        ("9档", 4),
+        ("0档", None),  # 0 = 自动，不是档位
+        (0, None),
+        ("", None),
+        ("档位", None),
+        ("abc", None),
+        (None, None),
+    ],
+)
+def test_gear_from_fan_mode(raw, expected):
+    assert gear_from_fan_mode(raw) == expected
+
+
+def test_gear_from_fan_mode_never_exceeds_real_gears():
+    """回归：任何输入都不能解析出设备没有的档位。"""
+    for raw in range(-5, 20):
+        gear = gear_from_fan_mode(raw)
+        assert gear is None or gear in STRONG_GEAR_MINUTES

@@ -9,11 +9,14 @@
 """
 from __future__ import annotations
 
+import logging
+
 from homeassistant.components.climate import (
     PRESET_NONE,
     PRESET_SLEEP,
     ClimateEntity,
     ClimateEntityFeature,
+    HVACAction,
     HVACMode,
 )
 from homeassistant.core import HomeAssistant
@@ -26,22 +29,16 @@ from .const import (
     POWER_OFF_PAYLOAD,
     STRONG_GEAR_MINUTES,
     as_bool,
+    gear_from_fan_mode,
 )
 from .entity import ChuanglvjiaDeviceEntity, async_setup_dynamic_entities
+
+_LOGGER = logging.getLogger(__name__)
 
 # workMode ↔ HVACMode（映射表在 const.py，纯数据、可单测）
 _MODE_TO_HVAC = {mode: HVACMode(hvac) for mode, hvac in CLIMATE_MODE_MAP.items()}
 _HVAC_TO_MODE = {hvac: mode for mode, hvac in CLIMATE_MODE_MAP.items()}
 _FAN_MODES = [f"{gear}档" for gear in sorted(STRONG_GEAR_MINUTES)]
-
-
-def _fan_gear(fan_mode: str) -> int | None:
-    """把「2档」解析成 2；认不出来返回 None（脏值不要乱发指令）。"""
-    digits = "".join(ch for ch in fan_mode if ch.isdigit())
-    if not digits:
-        return None
-    gear = int(digits)
-    return gear if gear in STRONG_GEAR_MINUTES else None
 
 
 async def async_setup_entry(
@@ -83,6 +80,11 @@ class ChuanglvjiaClimate(ChuanglvjiaDeviceEntity, ClimateEntity):
         | ClimateEntityFeature.PRESET_MODE
     )
 
+    def __init__(self, coordinator, device_code: str) -> None:
+        super().__init__(coordinator, device_code)
+        # 未知 workMode 只告警一次，避免 60 秒一轮把日志刷满
+        self._unknown_modes: set[int | None] = set()
+
     # ---- 读 ----
 
     @property
@@ -91,7 +93,33 @@ class ChuanglvjiaClimate(ChuanglvjiaDeviceEntity, ClimateEntity):
             return None
         if as_bool(self._device_status.get("openStatus")) is not True:
             return HVACMode.OFF
-        return _MODE_TO_HVAC.get(self.work_mode)
+        mode = self.work_mode
+        mapped = _MODE_TO_HVAC.get(mode)
+        if mapped is None:
+            # 固件多出模式、或字段格式变了：不能返回 None，
+            # 否则卡片显示 unknown 且 turn_on 的判空逻辑会跟着失效。
+            # 退回到 auto（= 智能）并在日志里说清楚，只报一次。
+            self._note_unknown_mode(mode)
+            return HVACMode.AUTO
+        return mapped
+
+    def _note_unknown_mode(self, mode: int | None) -> None:
+        if mode in self._unknown_modes:
+            return
+        self._unknown_modes.add(mode)
+        _LOGGER.warning(
+            "设备 %s 上报的工作模式 %r 不在已知映射里（%s），温控器暂按「智能」显示",
+            self.device_code,
+            mode,
+            sorted(_MODE_TO_HVAC),
+        )
+
+    @property
+    def hvac_action(self) -> HVACAction | None:
+        """设备只会净化送风，开机即为 FAN，关机为 OFF。"""
+        if self.hvac_mode == HVACMode.OFF:
+            return HVACAction.OFF
+        return HVACAction.FAN
 
     @property
     def fan_mode(self) -> str | None:
@@ -101,6 +129,10 @@ class ChuanglvjiaClimate(ChuanglvjiaDeviceEntity, ClimateEntity):
     @property
     def preset_mode(self) -> str | None:
         if not self._device:
+            return None
+        if as_bool(self._device_status.get("openStatus")) is not True:
+            # 关机后云端 sleepMode 不会自动清零，继续返回 sleep 会让米家
+            # 显示「睡眠中」而设备实际已关，状态自相矛盾。
             return None
         return PRESET_SLEEP if as_bool(self._device.get("sleepMode")) else PRESET_NONE
 
@@ -118,6 +150,7 @@ class ChuanglvjiaClimate(ChuanglvjiaDeviceEntity, ClimateEntity):
         mode_id = _HVAC_TO_MODE.get(hvac_mode)
         if mode_id is None:
             # 制冷 / 制热 / 节能等设备没有的模式，静默忽略
+            _LOGGER.debug("设备 %s 不支持模式 %s，已忽略", self.device_code, hvac_mode)
             return
         payload = dict(MODE_SEND_PAYLOADS[mode_id])
         if as_bool(self._device_status.get("openStatus")) is not True:
@@ -125,8 +158,14 @@ class ChuanglvjiaClimate(ChuanglvjiaDeviceEntity, ClimateEntity):
         await self.async_send_command(action="切换工作模式", **payload)
 
     async def async_set_fan_mode(self, fan_mode: str) -> None:
-        gear = _fan_gear(fan_mode)
+        gear = gear_from_fan_mode(fan_mode)
         if gear is None:
+            _LOGGER.warning(
+                "设备 %s 收到无法识别的风速值 %r（支持 %s），已忽略",
+                self.device_code,
+                fan_mode,
+                _FAN_MODES,
+            )
             return
         # 设风速本身即"进入强效并调到该档"
         await self.async_apply_strong_gear(gear)
@@ -136,12 +175,14 @@ class ChuanglvjiaClimate(ChuanglvjiaDeviceEntity, ClimateEntity):
         await self.async_send_command(action="设置睡眠模式", sleepMode=value)
 
     async def async_turn_on(self) -> None:
-        if self.hvac_mode != HVACMode.OFF:
+        # 判据用 openStatus 而不是 hvac_mode：未知模式时 hvac_mode 会兜底成
+        # AUTO，若拿它判空就会出现「设备明明关着、点开关却没反应」。
+        if as_bool(self._device_status.get("openStatus")) is True:
             return
         # 关机报文会把 workMode 复位，开机统一回到智能模式
         await self.async_set_hvac_mode(HVACMode.AUTO)
 
     async def async_turn_off(self) -> None:
-        if self.hvac_mode == HVACMode.OFF:
+        if as_bool(self._device_status.get("openStatus")) is not True:
             return
         await self.async_set_hvac_mode(HVACMode.OFF)

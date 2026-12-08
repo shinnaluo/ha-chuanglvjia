@@ -111,6 +111,30 @@ def minutes_to_gear(minutes: int | None) -> int | None:
     return None
 
 
+# 设备只有 1–4 档，但小爱空调协议的风速是 1–5（0 表示自动）。
+# 超出上限的档位向上夹到最高档，而不是直接丢掉：用户说「风速五档」时
+# 宁可跑在 4 档，也不要出现「小爱应了、设备没动」这种最难查的状态。
+MAX_STRONG_GEAR = max(STRONG_GEAR_MINUTES)
+
+
+def gear_from_fan_mode(value) -> int | None:
+    """把「2档」/ "2" / "风速5档" 解析成档位；认不出来返回 None。
+
+    放在 const 里是为了能单测：climate.py 会 import homeassistant，
+    整个模块在纯 pytest 环境里导不进来；真正需要覆盖的边界却正好是
+    这个字符串解析，所以它是纯函数、独立于实体模块存在。
+    """
+    if value is None:
+        return None
+    digits = "".join(ch for ch in str(value) if ch.isdigit())
+    if not digits:
+        return None
+    gear = int(digits)
+    if gear <= 0:
+        return None
+    return min(gear, MAX_STRONG_GEAR)
+
+
 ATTR_FAN_STATUS = "fan_status"
 ATTR_WORK_STATUS = "work_status"
 ATTR_WORK_MODE_STATUS = "work_mode_status"
