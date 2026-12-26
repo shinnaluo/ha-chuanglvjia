@@ -222,6 +222,9 @@ class ChuanglvjiaDataCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]
         """家庭 + 设备列表带缓存，避免每轮轮询都重拉（多设备时请求量线性增长）。"""
         now = time.monotonic()
         if not self._devices or now - self._devices_at > DEVICE_LIST_TTL:
+            # 先清标志：本轮若在拉到列表后、陈旧判定前抛异常，
+            # True 不能残留到下一轮缓存命中的那轮被误判成「真刷过列表」。
+            self._devices_refreshed = False
             devices = await self.client.get_devices()
             if not devices and self.data:
                 # 账号里不可能突然一台设备都没有，这是云端抖动的典型症状。
@@ -357,7 +360,7 @@ class ChuanglvjiaDataCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]
         for code in registered - live:
             rounds = self._missing_rounds.get(code, 0) + 1
             self._missing_rounds[code] = rounds
-            if rounds == STALE_DEVICE_ROUNDS:
+            if rounds >= STALE_DEVICE_ROUNDS:
                 ir.async_create_issue(
                     self.hass,
                     DOMAIN,
