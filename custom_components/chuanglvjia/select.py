@@ -16,12 +16,10 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from . import ChuanglvjiaConfigEntry
 from .api import ChuanglvjiaError
 from .const import (
+    MAX_STRONG_GEAR,
     MODE_SEND_PAYLOADS,
     STRONG_WORK_MODE,
     WORK_MODES,
-    as_int,
-    parse_device_time,
-    strong_payload,
 )
 from .entity import ChuanglvjiaDeviceEntity, async_setup_dynamic_entities
 
@@ -58,8 +56,6 @@ class ChuanglvjiaModeSelect(ChuanglvjiaDeviceEntity, SelectEntity):
     def current_option(self) -> str | None:
         mode = self.work_mode
         if mode is None:
-            mode = as_int(self._device.get("workMode"))
-        if mode is None:
             return None
         return WORK_MODES.get(mode)
 
@@ -68,11 +64,12 @@ class ChuanglvjiaModeSelect(ChuanglvjiaDeviceEntity, SelectEntity):
         if mode_id is None:
             return
         if mode_id == STRONG_WORK_MODE:
-            # 强效：沿用云端当前时长，否则默认2档(30分钟)
-            minutes = parse_device_time(self._device_config.get("time")) or 30
-            payload = strong_payload(minutes)
-        else:
-            payload = MODE_SEND_PAYLOADS[mode_id]
+            # 沿用当前档位；非强效 / 档位未知时默认最高档，与风扇、温控器一致
+            await self.async_apply_strong_gear(
+                self.gear or MAX_STRONG_GEAR, action="切换工作模式"
+            )
+            return
+        payload = MODE_SEND_PAYLOADS[mode_id]
         await self.async_send_command(action="切换工作模式", **payload)
 
 
