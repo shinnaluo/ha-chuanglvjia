@@ -376,6 +376,12 @@ class ChuanglvjiaDataCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]
                 # 设备回来了，或注册项已被用户删掉 —— 提示没意义了
                 ir.async_delete_issue(self.hass, DOMAIN, f"stale_device_{code}")
                 self._missing_rounds.pop(code, None)
+                # 同时清掉这台设备的轮次 / 指令锁 / 失败记账，避免残留到诊断
+                self._rounds.pop(code, None)
+                self._locks.pop(code, None)
+                self._reported = {
+                    item for item in self._reported if item[0] != code
+                }
 
     def _sync_push_codes(self, data: dict[str, dict[str, Any]]) -> None:
         """设备增减后同步推送订阅，别让新设备一直靠轮询、旧设备空订阅。"""

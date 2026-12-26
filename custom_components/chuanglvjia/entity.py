@@ -7,6 +7,7 @@ from typing import Any
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import callback
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -134,17 +135,26 @@ def async_setup_dynamic_entities(
     记录粒度是 (设备码, entity_key) 而不是设备码：可选实体按设备能力创建，
     首轮快照未必带齐字段（详情接口失败时只能拿设备列表的字段顶上），
     用设备码记账会让这台设备永久少几个实体。按单个实体记账，字段到了就补。
+
+    「已存在」以实体注册表为准：用户在 HA 里手动删掉的实体要允许重建，
+    闭包 known 只用来挡同一轮内的重复产出。
     """
     known: set[tuple[str, str]] = set()
 
     @callback
     def _add_new() -> None:
+        registry = er.async_get(coordinator.hass)
+        existing = {
+            item.unique_id
+            for item in er.async_entries_for_config_entry(registry, entry.entry_id)
+        }
         new: list[Any] = []
         fresh: set[tuple[str, str]] = set()
         for code in coordinator.data or {}:
             for entity in factory(code):
                 key = (code, getattr(entity, "entity_key", "") or type(entity).__name__)
-                if key in known or key in fresh:
+                unique_id = f"{code}_{key[1]}"
+                if key in known or key in fresh or unique_id in existing:
                     continue
                 fresh.add(key)
                 new.append(entity)
