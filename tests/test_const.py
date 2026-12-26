@@ -110,6 +110,7 @@ def test_as_int(value, expected):
         ("offline", False),
         (True, True),
         (False, False),
+        ("", False),  # 云端空串按关处理，不该落到 unknown
         (None, None),
         ("maybe", None),
     ],
@@ -228,6 +229,17 @@ def test_parse_places_stringifies_ids():
     assert parse_places([{"id": "12", "name": "阳台"}]) == {"12": "阳台"}
 
 
+def test_parse_places_drops_falsy_entries():
+    """id 为 0、名称为空串或 None 的条目都不能进下拉，避免空选项错位。"""
+    raw = [
+        {"id": 0, "name": "零号"},
+        {"id": 1, "name": ""},
+        {"id": 2, "name": None},
+        {"id": 3, "name": "书房"},
+    ]
+    assert parse_places(raw) == {"3": "书房"}
+
+
 def test_climate_mode_map_covers_every_mode():
     """每个工作模式都要能在 climate 实体上显示出来，不能有落单的。"""
     assert set(CLIMATE_MODE_MAP) == set(WORK_MODES)
@@ -250,6 +262,13 @@ def test_hvac_to_work_mode_never_points_at_baby():
 def test_climate_mode_map_uses_valid_hvac_modes():
     """只用 HA 内置且米家能识别的模式名，不自定义字符串。"""
     assert set(CLIMATE_MODE_MAP.values()) <= {"auto", "cool", "heat", "dry", "fan_only"}
+
+
+def test_climate_hvac_mapping_is_closed_loop():
+    """climate 正向映射与反向映射要闭环：每个 HVAC 模式都能反查到工作模式，
+    反查到的工作模式也必须是 WORK_MODES 里的合法模式。"""
+    assert set(CLIMATE_MODE_MAP.values()) <= set(HVAC_TO_WORK_MODE)
+    assert set(HVAC_TO_WORK_MODE.values()) <= set(WORK_MODES)
 
 
 @pytest.mark.parametrize(
@@ -317,6 +336,11 @@ def test_keep_env_when_offline_prefers_cloud_value():
     assert keep_env_when_offline(empty, {"envView": {"hcho": 0.09}})["envView"] == {
         "hcho": 0.09
     }
+
+
+def test_keep_env_when_offline_both_empty():
+    """两侧都没有环境值时返回 None，不抛 KeyError。"""
+    assert keep_env_when_offline({}, {})["envView"] is None
 
 
 def test_should_query_offline_device_first_round():
