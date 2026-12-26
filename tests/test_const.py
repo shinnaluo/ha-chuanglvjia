@@ -68,9 +68,10 @@ def test_parse_device_time(raw, expected):
 
 @pytest.mark.parametrize(
     ("minutes", "gear"),
-    [(15, 1), (30, 2), (60, 3), (120, 4), (0, None), (7, None), (None, None)],
+    [(15, 1), (30, 2), (60, 3), (120, 4), (0, None), (7, None), (None, None), ("30", None)],
 )
 def test_minutes_to_gear(minutes, gear):
+    # 字符串分钟数不认：上游 time 字段应先经 parse_device_time 转 int
     assert minutes_to_gear(minutes) == gear
 
 
@@ -192,6 +193,15 @@ def test_env_specs_are_consistent():
         assert spec["unit"] in {None, "ugm3", "ppm"}
         if spec["unit"] is None:
             assert spec["device_class"] is None  # 没单位就不该声明 device_class
+
+
+@pytest.mark.parametrize("key", ["pm25", "tvoc", "co2"])
+def test_has_env_value_inclusive_boundaries(key):
+    """区间端点是闭区间：贴边读数要认，不能写成开区间把边界值丢掉。"""
+    spec = ENV_SENSOR_SPECS[key]
+    low, high = spec["range"]
+    assert has_env_value(spec, low) is True
+    assert has_env_value(spec, high) is True
 
 
 def test_parse_places_drops_incomplete_rows():
@@ -341,6 +351,11 @@ def test_parse_push_payload_accepts_numeric_id():
     assert parsed == ("123456", {"hcho": 31})
 
 
+def test_parse_push_payload_accepts_empty_object():
+    """object 是空字典仍是合法数据帧，只是这一帧没带环境值。"""
+    assert parse_push_payload('{"id":"CJ1","object":{},"subType":2}') == ("CJ1", {})
+
+
 @pytest.mark.parametrize(
     "text",
     [
@@ -351,6 +366,7 @@ def test_parse_push_payload_accepts_numeric_id():
         '{"object":{"hcho":1},"subType":2}',  # 没有 id
         '{"id":"CJ1","object":"x","subType":2}',  # object 不是对象
         '{"id":"CJ1","object":{"hcho":1},"subType":2',  # 截断的 JSON
+        '{"id":"CJ1","object":{"hcho":1}}',  # 缺 subType 字段
         "[1,2,3]",
         "",
         None,
@@ -382,6 +398,8 @@ def test_parse_push_payload_rejects_bad_frames(text):
         (None, 0, 1, None),
         # 云端把布尔写成字符串也要认
         (0, "0", "1", PRESET_SMART),
+        # 模式位也可能被写成字符串，按数字解析后再判
+        ("2", 0, 1, PRESET_STRONG),
     ],
 )
 def test_preset_from_state(work_mode, sleep, open_status, expected):
@@ -428,7 +446,7 @@ def test_gear_from_percentage(percentage, gear):
 
 @pytest.mark.parametrize(
     ("gear", "percentage"),
-    [(1, 25), (2, 50), (3, 75), (4, 100), (0, None), (5, None), (None, None)],
+    [(1, 25), (2, 50), (3, 75), (4, 100), (0, None), (5, None), (None, None), ("abc", None)],
 )
 def test_percentage_from_gear(gear, percentage):
     assert percentage_from_gear(gear) == percentage
