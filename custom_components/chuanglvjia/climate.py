@@ -220,10 +220,13 @@ class ChuanglvjiaClimate(ChuanglvjiaDeviceEntity, ClimateEntity):
         # 选「无」：把睡眠关掉；若停在母婴，退回智能（强效保持不动，档位还有意义）
         if as_bool(self._device.get("sleepMode")):
             await self.async_send_command(action="关闭睡眠模式", sleepMode=0)
-        if self.work_mode == BABY_WORK_MODE:
+        # 关机报文会把 workMode 固定写成 4，关机态不能据此当成母婴；
+        # 否则选「无」会补 openStatus=1，把已经关机的设备误开机。
+        if (
+            self.work_mode == BABY_WORK_MODE
+            and as_bool(self._device_status.get("openStatus")) is True
+        ):
             payload = dict(MODE_SEND_PAYLOADS[0])
-            if as_bool(self._device_status.get("openStatus")) is not True:
-                payload["openStatus"] = 1
             await self.async_send_command(action="切换工作模式", **payload)
 
     async def async_turn_on(self) -> None:
