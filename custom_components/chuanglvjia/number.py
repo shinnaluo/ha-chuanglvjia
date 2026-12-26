@@ -28,11 +28,11 @@ async def async_setup_entry(
 class ChuanglvjiaGearNumber(ChuanglvjiaDeviceEntity, NumberEntity):
     """强效档位 1–4（协议编码：15/30/60/120；界面剩余时长恒为30分钟）。
 
-    与「强效净化」风扇的风量写的是同一组字段，属于冗余控制入口，
+    与「净化器」风扇的风量写的是同一组字段，属于冗余控制入口，
     因此归入「配置」分类，避免在主界面和风扇抢同一个状态。
     """
 
-    _attr_name = "强效档位"
+    _attr_translation_key = "gear"
     _attr_native_min_value = 1
     _attr_native_max_value = 4
     _attr_native_step = 1

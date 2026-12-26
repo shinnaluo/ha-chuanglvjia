@@ -1,7 +1,14 @@
-"""选择器：工作模式、设备位置。"""
+"""选择器：工作模式、设备位置。
+
+工作模式选择器与 fan 的 preset 是同一份状态的第二个入口（巴法云 / 脚本里
+用「选项」比用 preset 名更直观），0.13.0 起默认禁用，老用户已有的注册项不受影响。
+"""
 from __future__ import annotations
 
+from typing import Any
+
 from homeassistant.components.select import SelectEntity
+from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -25,21 +32,22 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     coordinator = entry.runtime_data.data_coordinator
-    async_setup_dynamic_entities(
-        entry,
-        coordinator,
-        async_add_entities,
-        lambda code: [
-            ChuanglvjiaModeSelect(coordinator, code),
-            ChuanglvjiaPlaceSelect(coordinator, code),
-        ],
-    )
+
+    def _entities(code: str) -> list[Any]:
+        entities: list[Any] = [ChuanglvjiaModeSelect(coordinator, code)]
+        if "place" in coordinator.capabilities(code):
+            entities.append(ChuanglvjiaPlaceSelect(coordinator, code))
+        return entities
+
+    async_setup_dynamic_entities(entry, coordinator, async_add_entities, _entities)
 
 
 class ChuanglvjiaModeSelect(ChuanglvjiaDeviceEntity, SelectEntity):
     """智能(0) / 强效(2,带档位时长) / 母婴(4)。"""
 
-    _attr_name = "工作模式"
+    _attr_translation_key = "mode"
+    # 与 fan.preset_mode 重复的入口：默认禁用，需要时在实体设置里打开
+    _attr_entity_registry_enabled_default = False
     entity_key = "mode"
 
     @property
@@ -73,9 +81,11 @@ class ChuanglvjiaPlaceSelect(ChuanglvjiaDeviceEntity, SelectEntity):
 
     位置列表由协调器带 TTL 缓存：小程序里新增 / 改名后会在下一轮刷新自动出现，
     不再需要重启 HA；列表拉取失败时选择器仍能显示设备当前的位置名。
+    属于设备配置项，归「配置」分类。
     """
 
-    _attr_name = "设备位置"
+    _attr_translation_key = "place"
+    _attr_entity_category = EntityCategory.CONFIG
     entity_key = "place"
 
     @property

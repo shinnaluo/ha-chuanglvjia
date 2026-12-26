@@ -37,6 +37,11 @@ OFFLINE_POLL_EVERY = 5
 # 既省请求，也能降低触发厂商风控的概率。
 DEVICE_LIST_TTL = 900
 
+# 设备连续几轮「刷新过的设备列表」里都不在，才认为它已从账号移除。
+# 云端偶尔会返回空列表 / 少一台（Hubitat 那边有整批设备被误删的先例），
+# 宁可晚几轮提示，也不要因为一次抖动给用户弹一条「设备没了」。
+STALE_DEVICE_ROUNDS = 3
+
 # 位置列表（id → 名称）缓存时长。位置是账号级字典，几乎不变；
 # 拉取失败时保留旧缓存并在下一轮重试，不再像以前那样"启动时拉一次，失败就一直空"。
 PLACES_TTL = 3600
@@ -55,9 +60,10 @@ PUSH_RECONNECT_MAX = 60
 OPT_PUSH_ENABLED = "push_enabled"
 DEFAULT_PUSH_ENABLED = True
 
-# 巴法云兼容：把甲醛传感器 device_class 伪装为 pm25（巴法云仅识别
-# temperature/humidity/illuminance/pm25/co2 五类）。关闭则不声明 device_class，
-# 因为 "hcho" 并非合法的 SensorDeviceClass，声明了 HA 会记 unknown device class 告警。
+# 巴法云兼容：巴法云只识别 temperature/humidity/illuminance/pm25/co2 五类，
+# 甲醛不在其中。以前是把甲醛实体本身的 device_class 改成 pm25 —— 语义是假的，
+# 长时统计、语音查询、能量面板全按 PM2.5 解释它。现在改成**另建一个**兼容实体
+# （device_class=pm25，名字写明「兼容」），原始甲醛实体只报真实值、不声明类别。
 OPT_BEMFA_COMPAT = "bemfa_compat"
 DEFAULT_BEMFA_COMPAT = True
 
@@ -120,6 +126,42 @@ BABY_WORK_MODE = 4
 # 预设名：sleep 用 HA 内置常量，前端翻成「睡眠」；母婴用中文原样显示。
 CLIMATE_PRESET_BABY = "母婴"
 
+# ── 预设（fan 的主表达）──
+# HA 官方口径：空气净化器就该是 fan 实体，具名模式放 preset，
+# 手动调档放 percentage。设备四种模式正好一一对应：
+#   智能 = workMode 0 / 母婴 = workMode 4 / 强效 = workMode 2（带 1–4 档）/ 睡眠 = sleepMode 1
+PRESET_SMART = "智能"
+PRESET_STRONG = "强效"
+PRESET_BABY = "母婴"
+PRESET_SLEEP = "睡眠"
+
+# 顺序即前端下拉顺序：智能（默认）→ 母婴 → 睡眠 → 强效
+FAN_PRESETS: list[str] = [PRESET_SMART, PRESET_BABY, PRESET_SLEEP, PRESET_STRONG]
+
+# 预设 → workMode。睡眠不在表里：它写的是设备顶层 sleepMode 字段。
+PRESET_TO_WORK_MODE: dict[str, int] = {
+    PRESET_SMART: 0,
+    PRESET_BABY: BABY_WORK_MODE,
+    PRESET_STRONG: STRONG_WORK_MODE,
+}
+
+
+def preset_from_state(work_mode, sleep_mode, open_status) -> str | None:
+    """上报状态 → 预设名；关机返回 None。
+
+    关机报文会把 workMode 固定写成 4、sleepMode 也不清零，
+    只看模式位会把「已关机」读成「母婴」或「睡眠」，状态自相矛盾。
+    """
+    if as_bool(open_status) is not True:
+        return None
+    if as_bool(sleep_mode):
+        return PRESET_SLEEP
+    return {
+        0: PRESET_SMART,
+        STRONG_WORK_MODE: PRESET_STRONG,
+        BABY_WORK_MODE: PRESET_BABY,
+    }.get(as_int(work_mode))
+
 
 def parse_device_time(raw) -> int | None:
     """云端 deviceConfig.time 为 HH:MM 四位字符串（"0030"→30）或分钟数。"""
@@ -167,6 +209,51 @@ def gear_from_fan_mode(value) -> int | None:
     if gear <= 0:
         return None
     return min(gear, MAX_STRONG_GEAR)
+
+
+def gear_from_percentage(percentage) -> int | None:
+    """风扇 0–100 百分比 → 1–4 档；0/None 表示关，返回 None。
+
+    HA 只认百分比，设备只认 1–4 档，换算必须是一处实现、可单测，
+    否则 fan / climate / number 三个入口迟早各写一套、各差一档。
+    """
+    number = as_int(percentage)
+    if number is None or number <= 0:
+        return None
+    return max(1, min(MAX_STRONG_GEAR, int(round(number / 25))))
+
+
+def percentage_from_gear(gear) -> int | None:
+    """1–4 档 → 25/50/75/100%；档位未知返回 None（风扇显示「不适用」）。"""
+    value = as_int(gear)
+    if value not in STRONG_GEAR_MINUTES:
+        return None
+    return value * 25
+
+
+def device_capabilities(device: dict[str, Any]) -> frozenset[str]:
+    """从一次设备快照里看出这台机型支持哪些**可选**能力。
+
+    只用来决定可选实体（甲醛超标、设备位置、多参数传感器）建不建；
+    电源 / 风扇 / 温控器这类核心实体永远建——拿不准就不建，会让老用户
+    的实体凭空消失，比多一个 unknown 实体糟糕得多。
+    """
+    status = device.get("deviceStatus") or {}
+    config = device.get("deviceConfig") or {}
+    caps: set[str] = set()
+    if "workMode" in config:
+        caps.add("work_mode")
+    if "time" in config:
+        caps.add("strong")
+    if "sleepMode" in device:
+        caps.add("sleep")
+    if "childrenLockStatus" in status:
+        caps.add("child_lock")
+    if "placeId" in device:
+        caps.add("place")
+    if "exceed" in device:
+        caps.add("exceed")
+    return frozenset(caps)
 
 
 ATTR_FAN_STATUS = "fan_status"

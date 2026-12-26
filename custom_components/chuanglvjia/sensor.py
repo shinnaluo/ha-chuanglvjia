@@ -1,4 +1,11 @@
-"""传感器：甲醛浓度（实时）、运行状态、按云端返回情况自动生成的 PM2.5/TVOC/CO₂。"""
+"""传感器：甲醛浓度（实时）、运行状态、按云端返回情况自动生成的 PM2.5/TVOC/CO₂。
+
+两条原则沿用自成熟集成：
+1. device_class 不许造假。甲醛不是 PM2.5，以前把 hcho 标成 pm25 会让长时统计、
+   语音查询、能量面板全按 PM2.5 解释它；巴法云兼容改由**独立实体**承担。
+2. 冷门/噪音实体默认禁用（参考官方 xiaomi_miio 把 use_time、purify_volume 关掉），
+   别让一个状态实体拖着十几个属性把数据库撑大。
+"""
 from __future__ import annotations
 
 from typing import Any
@@ -9,7 +16,7 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.const import EntityCategory
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 try:  # 新版 HA 把浓度/比例单位迁到 UnitOfDensity / UnitOfRatio，
@@ -61,49 +68,42 @@ async def async_setup_entry(
 ) -> None:
     coordinator = entry.runtime_data.data_coordinator
     bemfa_compat = entry.options.get(OPT_BEMFA_COMPAT, DEFAULT_BEMFA_COMPAT)
-    # 已经建过的 (deviceCode, envKey)，防止每轮刷新重复添加
-    created_env: set[tuple[str, str]] = set()
 
     def _env_entities(code: str) -> list[ChuanglvjiaEnvSensor]:
-        """云端这一轮真给了值，才为它建实体。"""
+        """云端这一轮真给了值，才为它建实体。
+
+        重复创建不用在这里挡：async_setup_dynamic_entities 按
+        (设备码, entity_key) 记账，同一个实体只会被加进平台一次。
+        """
         env = ((coordinator.data or {}).get(code) or {}).get("envView") or {}
-        entities: list[ChuanglvjiaEnvSensor] = []
-        for env_key, spec in ENV_SENSOR_SPECS.items():
-            if (code, env_key) in created_env:
-                continue
-            if not has_env_value(spec, env.get(env_key)):
-                continue
-            created_env.add((code, env_key))
-            entities.append(ChuanglvjiaEnvSensor(coordinator, code, env_key, spec))
+        return [
+            ChuanglvjiaEnvSensor(coordinator, code, env_key, spec)
+            for env_key, spec in ENV_SENSOR_SPECS.items()
+            if has_env_value(spec, env.get(env_key))
+        ]
+
+    def _entities(code: str) -> list[Any]:
+        entities: list[Any] = [
+            ChuanglvjiaStatusSensor(coordinator, code),
+            ChuanglvjiaDeviceInfoSensor(coordinator, code),
+            ChuanglvjiaHchoSensor(coordinator, code),
+        ]
+        if bemfa_compat:
+            entities.append(ChuanglvjiaHchoCompatSensor(coordinator, code))
+        entities.extend(_env_entities(code))
         return entities
 
-    async_setup_dynamic_entities(
-        entry,
-        coordinator,
-        async_add_entities,
-        lambda code: [
-            ChuanglvjiaStatusSensor(coordinator, code),
-            ChuanglvjiaHchoSensor(coordinator, code, bemfa_compat),
-            *_env_entities(code),
-        ],
-    )
-
-    @callback
-    def _pick_up_env_later() -> None:
-        """首轮环境数据没拿到（云端抖动）时，后续轮次出现就补建。"""
-        new_entities: list[ChuanglvjiaEnvSensor] = []
-        for code in coordinator.data or {}:
-            new_entities.extend(_env_entities(code))
-        if new_entities:
-            async_add_entities(new_entities)
-
-    entry.async_on_unload(coordinator.async_add_listener(_pick_up_env_later))
+    async_setup_dynamic_entities(entry, coordinator, async_add_entities, _entities)
 
 
 class ChuanglvjiaStatusSensor(ChuanglvjiaDeviceEntity, SensorEntity):
-    """运行状态摘要（诊断）。"""
+    """运行状态摘要（诊断）。
 
-    _attr_name = "运行状态"
+    只留会变的字段：固件/硬件/位置/WiFi 名这类静态信息搬到
+    「设备信息」传感器里，避免每次状态刷新都把十几个属性重写一遍。
+    """
+
+    _attr_translation_key = "status"
     _attr_entity_category = EntityCategory.DIAGNOSTIC
     entity_key = "status"
 
@@ -137,7 +137,6 @@ class ChuanglvjiaStatusSensor(ChuanglvjiaDeviceEntity, SensorEntity):
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        dev = self._device
         status = self._device_status
         return {
             "workMode": self.work_mode,
@@ -145,31 +144,49 @@ class ChuanglvjiaStatusSensor(ChuanglvjiaDeviceEntity, SensorEntity):
             ATTR_WORK_MODE_STATUS: status.get("workModeStatus"),
             ATTR_WORK_STATUS: status.get("workStatus"),
             ATTR_FAN_STATUS: status.get("fanStatus"),
+            ATTR_UPDATE_TIME: status.get("updateDate"),
+        }
+
+
+class ChuanglvjiaDeviceInfoSensor(ChuanglvjiaDeviceEntity, SensorEntity):
+    """设备静态信息（诊断，默认禁用）。装机信息不常看，别占主界面。"""
+
+    _attr_translation_key = "device_info"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_entity_registry_enabled_default = False
+    entity_key = "device_info"
+
+    @property
+    def native_value(self) -> str | None:
+        dev = self._device
+        if not dev:
+            return None
+        return dev.get("typeVal") or dev.get("name")
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        dev = self._device
+        return {
             ATTR_FIRMWARE: dev.get("firmwareVersion"),
             ATTR_HARDWARE: dev.get("hardwareVersion"),
             ATTR_WORK_DURATION: dev.get("workDuration"),
             ATTR_PLACE: dev.get("placeVal"),
             ATTR_WIFI_NAME: dev.get("wifiName"),
-            ATTR_UPDATE_TIME: status.get("updateDate"),
         }
 
 
 class ChuanglvjiaHchoSensor(ChuanglvjiaDeviceEntity, SensorEntity):
     """甲醛浓度（云端实时数据 environmentalData/view，单位 μg/m³）。
 
-    bemfa_compat=True 时 device_class=pm25（巴法云免补丁可识别，显示为PM2.5）；
-    False 时不声明 device_class——"hcho" 不是合法的 SensorDeviceClass，
-    声明了 HA 只会记一条 unknown device class 告警，反而不如留空。
+    不声明 device_class：HA 的 SensorDeviceClass 里没有 hcho，
+    硬塞个 pm25 只会让统计把它当颗粒物。巴法云需要 PM2.5 类别时，
+    用单独的兼容实体（下一类），两者读的是同一个值。
     """
 
-    _attr_name = "甲醛浓度"
+    _attr_translation_key = "hcho"
     _attr_native_unit_of_measurement = _UG_PER_M3
     _attr_state_class = SensorStateClass.MEASUREMENT
     entity_key = "hcho"
-
-    def __init__(self, coordinator, device_code: str, bemfa_compat: bool) -> None:
-        super().__init__(coordinator, device_code)
-        self._attr_device_class = SensorDeviceClass.PM25 if bemfa_compat else None
 
     @property
     def _env(self) -> dict[str, Any] | None:
@@ -188,6 +205,25 @@ class ChuanglvjiaHchoSensor(ChuanglvjiaDeviceEntity, SensorEntity):
         }
 
 
+class ChuanglvjiaHchoCompatSensor(ChuanglvjiaDeviceEntity, SensorEntity):
+    """甲醛的巴法云兼容副本：device_class 标成 pm25，名字写明是兼容用。
+
+    巴法云只认 temperature/humidity/illuminance/pm25/co2 五类设备，
+    甲醛不在其中。与其污染原始实体的语义，不如多给一个明确标注过的副本：
+    统计、语音查询都会优先选名字干净的原始实体，巴法云同步这个副本即可。
+    """
+
+    _attr_translation_key = "hcho_compat"
+    _attr_native_unit_of_measurement = _UG_PER_M3
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_device_class = SensorDeviceClass.PM25
+    entity_key = "hcho_compat"
+
+    @property
+    def native_value(self) -> float | None:
+        return as_float((self._device.get("envView") or {}).get("hcho"))
+
+
 class ChuanglvjiaEnvSensor(ChuanglvjiaDeviceEntity, SensorEntity):
     """环境数据里的其他指标（PM2.5 / TVOC / CO₂），口径见 ENV_SENSOR_SPECS。"""
 
@@ -202,7 +238,7 @@ class ChuanglvjiaEnvSensor(ChuanglvjiaDeviceEntity, SensorEntity):
         self.entity_key = env_key
         self._spec = spec
         super().__init__(coordinator, device_code)
-        self._attr_name = spec["name"]
+        self._attr_translation_key = env_key
         if spec["unit"]:
             self._attr_native_unit_of_measurement = _ENV_UNITS[spec["unit"]]
             self._attr_state_class = SensorStateClass.MEASUREMENT

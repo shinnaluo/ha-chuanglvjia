@@ -1,9 +1,15 @@
-"""开关实体：电源、童锁、睡眠、母婴。"""
+"""开关实体：电源、童锁、睡眠、母婴。
+
+0.13.0 起实体名不再硬编码，改走 translation_key：
+`strings.json` / `translations/*.json` 里 `entity.switch.<key>.name` 说了算，
+英文用户看到的是 Power / Baby mode，而不是一串中文。
+"""
 from __future__ import annotations
 
 from typing import Any
 
 from homeassistant.components.switch import SwitchEntity
+from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
@@ -19,23 +25,29 @@ async def async_setup_entry(
 ) -> None:
     """按协调器中的设备动态添加。"""
     coordinator = entry.runtime_data.data_coordinator
-    async_setup_dynamic_entities(
-        entry,
-        coordinator,
-        async_add_entities,
-        lambda code: [
+
+    def _entities(code: str) -> list[Any]:
+        device = (coordinator.data or {}).get(code) or {}
+        caps = coordinator.capabilities(code)
+        entities: list[Any] = [
             ChuanglvjiaPowerSwitch(coordinator, code),
-            ChuanglvjiaChildLockSwitch(coordinator, code),
-            ChuanglvjiaSleepSwitch(coordinator, code),
             ChuanglvjiaBabySwitch(coordinator, code),
-        ],
-    )
+        ]
+        # 童锁 / 睡眠是可选能力：某些机型不报这两个字段，建了也只是两个 unknown。
+        # 字段晚到也没关系——工厂返回空列表时不会记为已建，下一轮会补。
+        if "child_lock" in caps:
+            entities.append(ChuanglvjiaChildLockSwitch(coordinator, code))
+        if "sleep" in caps or device.get("sleepMode") is not None:
+            entities.append(ChuanglvjiaSleepSwitch(coordinator, code))
+        return entities
+
+    async_setup_dynamic_entities(entry, coordinator, async_add_entities, _entities)
 
 
 class ChuanglvjiaPowerSwitch(ChuanglvjiaDeviceEntity, SwitchEntity):
     """电源开关。"""
 
-    _attr_name = "电源"
+    _attr_translation_key = "power"
     entity_key = "power"
 
     @property
@@ -53,9 +65,10 @@ class ChuanglvjiaPowerSwitch(ChuanglvjiaDeviceEntity, SwitchEntity):
 
 
 class ChuanglvjiaChildLockSwitch(ChuanglvjiaDeviceEntity, SwitchEntity):
-    """童锁。"""
+    """童锁。属于设备配置，放「配置」分类，别在主界面跟模式抢位置。"""
 
-    _attr_name = "童锁"
+    _attr_translation_key = "child_lock"
+    _attr_entity_category = EntityCategory.CONFIG
     entity_key = "child_lock"
 
     @property
@@ -75,7 +88,7 @@ class ChuanglvjiaChildLockSwitch(ChuanglvjiaDeviceEntity, SwitchEntity):
 class ChuanglvjiaSleepSwitch(ChuanglvjiaDeviceEntity, SwitchEntity):
     """睡眠模式（sendIns sleepMode 0/1，位于设备顶层字段）。"""
 
-    _attr_name = "睡眠模式"
+    _attr_translation_key = "sleep"
     entity_key = "sleep"
 
     @property
@@ -101,7 +114,7 @@ class ChuanglvjiaBabySwitch(ChuanglvjiaDeviceEntity, SwitchEntity):
     开 = 关掉睡眠 + 切 workMode 4（关机时顺带开机）；关 = 退回智能。
     """
 
-    _attr_name = "母婴模式"
+    _attr_translation_key = "baby"
     entity_key = "baby"
 
     @property

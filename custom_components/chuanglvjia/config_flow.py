@@ -112,6 +112,54 @@ class ChuanglvjiaConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> ConfigFlowResult:
         return await self.async_step_reauth_confirm()
 
+    async def async_step_reconfigure(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """改账号信息（换手机号 / openId），不必删掉集成重建。
+
+        以前只能靠 reauth —— 但 reauth 只在 token 失效时才会被触发，
+        用户想主动换号是没入口的（质量分级 Gold 里 reconfiguration-flow 就是这条）。
+        """
+        entry = self._get_reconfigure_entry()
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            merged = {**entry.data, **user_input}
+            try:
+                token, _devices = await validate_login(self.hass, merged)
+            except ChuanglvjiaAuthError:
+                errors["base"] = "invalid_auth"
+            except ChuanglvjiaApiError:
+                errors["base"] = "cannot_connect"
+            except Exception:
+                _LOGGER.exception("修改账号信息失败")
+                errors["base"] = "unknown"
+            else:
+                return self.async_update_reload_and_abort(
+                    entry,
+                    data_updates={
+                        CONF_OPEN_ID: merged[CONF_OPEN_ID].strip(),
+                        CONF_PHONE: merged[CONF_PHONE].strip(),
+                        CONF_BIND_NAME: merged.get(CONF_BIND_NAME) or DEFAULT_BIND_NAME,
+                        CONF_TOKEN: token,
+                    },
+                )
+
+        schema = vol.Schema(
+            {
+                vol.Required(
+                    CONF_OPEN_ID, default=entry.data.get(CONF_OPEN_ID, "")
+                ): str,
+                vol.Required(CONF_PHONE, default=entry.data.get(CONF_PHONE, "")): str,
+                vol.Optional(
+                    CONF_BIND_NAME,
+                    default=entry.data.get(CONF_BIND_NAME) or DEFAULT_BIND_NAME,
+                ): str,
+            }
+        )
+        return self.async_show_form(
+            step_id="reconfigure", data_schema=schema, errors=errors
+        )
+
     async def async_step_reauth_confirm(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:

@@ -130,18 +130,24 @@ def async_setup_dynamic_entities(
     """按设备码动态建实体；设备列表刷新后给新出现的设备补上。
 
     之前 6 个平台各抄一遍同样的 known/_add_new 样板，现在集中在这里。
+
+    记录粒度是 (设备码, entity_key) 而不是设备码：可选实体按设备能力创建，
+    首轮快照未必带齐字段（详情接口失败时只能拿设备列表的字段顶上），
+    用设备码记账会让这台设备永久少几个实体。按单个实体记账，字段到了就补。
     """
-    known: set[str] = set()
+    known: set[tuple[str, str]] = set()
 
     @callback
     def _add_new() -> None:
         new: list[Any] = []
-        fresh: list[str] = []
+        fresh: set[tuple[str, str]] = set()
         for code in coordinator.data or {}:
-            if code in known:
-                continue
-            fresh.append(code)
-            new.extend(factory(code))
+            for entity in factory(code):
+                key = (code, getattr(entity, "entity_key", "") or type(entity).__name__)
+                if key in known or key in fresh:
+                    continue
+                fresh.add(key)
+                new.append(entity)
         known.update(fresh)
         if new:
             async_add_entities(new)

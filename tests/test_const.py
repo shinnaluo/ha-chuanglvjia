@@ -13,20 +13,30 @@ from const import (  # noqa: E402
     CLIMATE_MODE_MAP,
     CLIMATE_PRESET_BABY,
     ENV_SENSOR_SPECS,
+    FAN_PRESETS,
     HVAC_TO_WORK_MODE,
     MODE_SEND_PAYLOADS,
     OFFLINE_POLL_EVERY,
     POWER_OFF_PAYLOAD,
+    PRESET_BABY,
+    PRESET_SLEEP,
+    PRESET_SMART,
+    PRESET_STRONG,
+    PRESET_TO_WORK_MODE,
     STRONG_GEAR_MINUTES,
     STRONG_WORK_MODE,
     WORK_MODES,
     as_bool,
     as_float,
     as_int,
+    device_capabilities,
     fallback_device_view,
     gear_from_fan_mode,
+    gear_from_percentage,
     has_env_value,
     keep_env_when_offline,
+    percentage_from_gear,
+    preset_from_state,
     should_query_offline_device,
     minutes_to_gear,
     parse_device_time,
@@ -350,3 +360,115 @@ def test_parse_push_payload_accepts_numeric_id():
 )
 def test_parse_push_payload_rejects_bad_frames(text):
     assert parse_push_payload(text) is None
+
+
+# ── 0.13.0：fan 预设 / 档位换算 / 能力判定（纯函数，不依赖 HA）──
+
+
+@pytest.mark.parametrize(
+    ("work_mode", "sleep", "open_status", "expected"),
+    [
+        # 关机时 workMode 被固定写成 4、sleepMode 也不清零，必须返回 None
+        (BABY_WORK_MODE, 1, 0, None),
+        (BABY_WORK_MODE, 0, False, None),
+        (0, 0, 1, PRESET_SMART),
+        (STRONG_WORK_MODE, 0, 1, PRESET_STRONG),
+        (BABY_WORK_MODE, 0, 1, PRESET_BABY),
+        # 睡眠优先于模式位：设备可同时上报 workMode 与 sleepMode
+        (0, 1, 1, PRESET_SLEEP),
+        (BABY_WORK_MODE, 1, 1, PRESET_SLEEP),
+        # 未知模式（固件多出来的档）不硬猜
+        (7, 0, 1, None),
+        (None, 0, 1, None),
+        # 云端把布尔写成字符串也要认
+        (0, "0", "1", PRESET_SMART),
+    ],
+)
+def test_preset_from_state(work_mode, sleep, open_status, expected):
+    assert preset_from_state(work_mode, sleep, open_status) == expected
+
+
+def test_fan_presets_cover_device_modes():
+    assert len(FAN_PRESETS) == len(set(FAN_PRESETS)) == 4
+    assert set(FAN_PRESETS) == {PRESET_SMART, PRESET_BABY, PRESET_SLEEP, PRESET_STRONG}
+
+
+def test_preset_to_work_mode_never_points_at_sleep():
+    # 睡眠写的是 sleepMode 字段，不该出现在 workMode 映射里
+    assert PRESET_SLEEP not in PRESET_TO_WORK_MODE
+    assert PRESET_TO_WORK_MODE[PRESET_SMART] == 0
+    assert PRESET_TO_WORK_MODE[PRESET_STRONG] == STRONG_WORK_MODE
+    assert PRESET_TO_WORK_MODE[PRESET_BABY] == BABY_WORK_MODE
+
+
+@pytest.mark.parametrize(
+    ("percentage", "gear"),
+    [
+        (None, None),
+        (0, None),
+        (-10, None),
+        (1, 1),
+        (12, 1),
+        (25, 1),
+        (26, 1),
+        (38, 2),
+        (50, 2),
+        (63, 3),
+        (75, 3),
+        (88, 4),
+        (100, 4),
+        (200, 4),
+        ("75", 3),
+        ("abc", None),
+    ],
+)
+def test_gear_from_percentage(percentage, gear):
+    assert gear_from_percentage(percentage) == gear
+
+
+@pytest.mark.parametrize(
+    ("gear", "percentage"),
+    [(1, 25), (2, 50), (3, 75), (4, 100), (0, None), (5, None), (None, None)],
+)
+def test_percentage_from_gear(gear, percentage):
+    assert percentage_from_gear(gear) == percentage
+
+
+def test_gear_percentage_round_trip():
+    for gear in STRONG_GEAR_MINUTES:
+        assert gear_from_percentage(percentage_from_gear(gear)) == gear
+
+
+def test_device_capabilities_full_device():
+    device = {
+        "placeId": 3,
+        "exceed": 0,
+        "sleepMode": 0,
+        "deviceStatus": {"openStatus": 1, "childrenLockStatus": 0},
+        "deviceConfig": {"workMode": 0, "time": "0030"},
+    }
+    assert device_capabilities(device) == {
+        "work_mode",
+        "strong",
+        "sleep",
+        "child_lock",
+        "place",
+        "exceed",
+    }
+
+
+def test_device_capabilities_empty_snapshot():
+    # 首轮详情没拉到、只有设备列表兜底时，不能凭空声明能力
+    assert device_capabilities({}) == frozenset()
+
+
+def test_device_capabilities_partial_device():
+    device = {
+        "deviceStatus": {"openStatus": 1},
+        "deviceConfig": {"workMode": 0},
+    }
+    caps = device_capabilities(device)
+    assert "work_mode" in caps
+    assert "strong" not in caps
+    assert "sleep" not in caps
+    assert "child_lock" not in caps

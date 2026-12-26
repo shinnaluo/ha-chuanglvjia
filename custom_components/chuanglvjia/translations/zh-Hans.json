@@ -17,6 +17,15 @@
           "open_id": "微信 openId",
           "phone": "绑定手机号"
         }
+      },
+      "reconfigure": {
+        "title": "修改账号",
+        "description": "更换本集成使用的账号。会重新换 token 并重载集成，实体和 entity_id 都保持不变。",
+        "data": {
+          "open_id": "微信 openId",
+          "phone": "绑定手机号",
+          "bind_name": "绑定显示名（可默认）"
+        }
       }
     },
     "error": {
@@ -26,7 +35,8 @@
     },
     "abort": {
       "already_configured": "该 openId 已经配置过",
-      "no_devices": "账号下没有找到除醛仪设备"
+      "no_devices": "账号下没有找到除醛仪设备",
+      "reconfigure_successful": "账号信息已更新"
     }
   },
   "options": {
@@ -36,9 +46,85 @@
         "data": {
           "scan_interval": "设备状态轮询间隔（秒）",
           "push_enabled": "实时推送（甲醛走 WebSocket，约 3 秒一帧；轮询保留作兜底）",
-          "bemfa_compat": "甲醛伪装为PM2.5（巴法云免补丁兼容，显示为PM2.5；关闭则用自定义hcho类别）"
+          "bemfa_compat": "额外生成一个 PM2.5 兼容的甲醛副本（巴法云只认 PM2.5；原实体保持真实读数）"
         }
       }
+    }
+  },
+  "entity": {
+    "fan": {
+      "purifier": {
+        "name": "净化器"
+      }
+    },
+    "climate": {
+      "climate": {
+        "name": "空气净化"
+      }
+    },
+    "switch": {
+      "power": {
+        "name": "电源"
+      },
+      "child_lock": {
+        "name": "童锁"
+      },
+      "sleep": {
+        "name": "睡眠模式"
+      },
+      "baby": {
+        "name": "母婴模式"
+      }
+    },
+    "select": {
+      "mode": {
+        "name": "工作模式"
+      },
+      "place": {
+        "name": "设备位置"
+      }
+    },
+    "number": {
+      "gear": {
+        "name": "强效档位"
+      }
+    },
+    "sensor": {
+      "status": {
+        "name": "运行状态"
+      },
+      "device_info": {
+        "name": "设备信息"
+      },
+      "hcho": {
+        "name": "甲醛浓度"
+      },
+      "hcho_compat": {
+        "name": "甲醛浓度（PM2.5 兼容）"
+      },
+      "pm25": {
+        "name": "PM2.5"
+      },
+      "tvoc": {
+        "name": "TVOC"
+      },
+      "co2": {
+        "name": "二氧化碳"
+      }
+    },
+    "binary_sensor": {
+      "exceed": {
+        "name": "甲醛超标"
+      },
+      "online": {
+        "name": "在线"
+      }
+    }
+  },
+  "issues": {
+    "stale_device": {
+      "title": "设备 {code} 已不在账号里",
+      "description": "连续多轮刷新后，云端设备列表里都没有 {code}，但它的实体还注册着。\n\n如果确实在小程序里删除了这台设备，请在 Home Assistant 里一并删除（设置 > 设备与服务 > 创绿家除醛仪 > 该设备 > 删除）。如果小程序里还在，请确认本集成配置的账号能看到它；设备恢复上报后这条提示会自动消失。"
     }
   }
 }

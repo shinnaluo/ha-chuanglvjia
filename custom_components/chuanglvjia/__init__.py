@@ -57,6 +57,10 @@ _LEGACY_ENTITY_KEYS: dict[str, str] = {
     "ChuanglvjiaPowerSwitch": "power",
     "ChuanglvjiaChildLockSwitch": "child_lock",
     "ChuanglvjiaSleepSwitch": "sleep",
+    # 0.13.0：原来的「强效净化」风扇扩成整机主实体（模式 + 档位），
+    # key 从 strong_fan 改成 fan。不迁移的话会被当成新实体，
+    # 用户挂在旧 entity_id 上的自动化和巴法云同步会一起失效。
+    "strong_fan": "fan",
 }
 
 

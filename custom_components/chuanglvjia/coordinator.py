@@ -10,6 +10,8 @@ from typing import Any
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .api import ChuanglvjiaApiError, ChuanglvjiaAuthError, ChuanglvjiaClient, ChuanglvjiaError
@@ -21,7 +23,9 @@ from .const import (
     DOMAIN,
     MAX_CONCURRENT_REQUESTS,
     PLACES_TTL,
+    STALE_DEVICE_ROUNDS,
     as_bool,
+    device_capabilities,
     fallback_device_view,
     keep_env_when_offline,
     parse_places,
@@ -49,6 +53,9 @@ class ChuanglvjiaDataCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]
             name=f"{DOMAIN}_device",
             update_interval=timedelta(seconds=interval or DEFAULT_SCAN_INTERVAL),
             config_entry=entry,
+            # 数据没变就不通知实体：60 秒一轮、每轮都是新 dict，
+            # 默认行为会把 state 原样重写一遍，长跑下来全是数据库写入。
+            always_update=False,
         )
         self.client = client
         self._entry = entry
@@ -65,6 +72,10 @@ class ChuanglvjiaDataCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]
         self._settle_task: asyncio.Task[None] | None = None
         # 每台设备已轮询的轮次，用于给离线设备降频
         self._rounds: dict[str, int] = {}
+        # 连续几轮在云端设备列表里找不到的设备码（判定陈旧设备用）
+        self._missing_rounds: dict[str, int] = {}
+        # 本轮是否真的重拉了设备列表（缓存命中时不能据此判「设备没了」）
+        self._devices_refreshed = False
         # 限制同时在飞的请求数，见 MAX_CONCURRENT_REQUESTS
         self._semaphore = asyncio.Semaphore(MAX_CONCURRENT_REQUESTS)
         # 云端推送长连接（可选，见 push.py）
@@ -81,6 +92,10 @@ class ChuanglvjiaDataCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]
     def device_codes(self) -> list[str]:
         """当前快照里的设备码，推送订阅用。"""
         return [str(code) for code in (self.data or {})]
+
+    def capabilities(self, code: str) -> frozenset[str]:
+        """这台设备上报了哪些可选能力（纯函数在 const.py，可脱离 HA 单测）。"""
+        return device_capabilities((self.data or {}).get(code) or {})
 
     def async_handle_push(self, code: str, values: dict[str, Any]) -> None:
         """把推送帧并进环境数据，只通知实体，不动轮询计时器。
@@ -207,8 +222,23 @@ class ChuanglvjiaDataCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]
         """家庭 + 设备列表带缓存，避免每轮轮询都重拉（多设备时请求量线性增长）。"""
         now = time.monotonic()
         if not self._devices or now - self._devices_at > DEVICE_LIST_TTL:
-            self._devices = await self.client.get_devices()
+            devices = await self.client.get_devices()
+            if not devices and self.data:
+                # 账号里不可能突然一台设备都没有，这是云端抖动的典型症状。
+                # 直接采信会让所有实体同时 unavailable，依赖 on→off 的自动化
+                # 还会被误触发（同类集成有过整批设备被一次空列表清掉的先例）。
+                # 所以本轮沿用上一份设备列表，也不判「设备消失」；
+                # 缓存过期时间不刷新，下一轮会重试。
+                self._note_failure("*", "设备列表", ChuanglvjiaApiError("云端返回空列表"))
+                return self._devices
+            self._note_success("*", "设备列表")
+            if not devices:
+                # 启动时也拿到空列表：不缓存这个结果，60 秒后重试，
+                # 否则要白等 15 分钟 TTL 才有实体。
+                return self._devices
+            self._devices = devices
             self._devices_at = now
+            self._devices_refreshed = True
         return self._devices
 
     def _note_failure(self, code: str, what: str, err: Exception) -> None:
@@ -303,7 +333,46 @@ class ChuanglvjiaDataCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]
         await self.async_places()
         self._persist_token()
         self._sync_push_codes(result)
+        self._async_check_stale_devices(set(result))
         return result
+
+    def _async_check_stale_devices(self, live: set[str]) -> None:
+        """注册表里有、云端设备列表里没有的设备 → 报一条非修复型 issue。
+
+        只在「这一轮真去拉了设备列表」时判定，且连续 STALE_DEVICE_ROUNDS 轮
+        都缺才报，避免一次抖动给用户弹「设备没了」。不自动删实体：
+        设备可能只是从账号里临时移除，过两天又加回来。
+        """
+        if not self._devices_refreshed:
+            return
+        self._devices_refreshed = False
+
+        registry = er.async_get(self.hass)
+        registered: set[str] = set()
+        for item in er.async_entries_for_config_entry(registry, self._entry.entry_id):
+            code, sep, _key = (item.unique_id or "").rpartition("_")
+            if sep and code:
+                registered.add(code)
+
+        for code in registered - live:
+            rounds = self._missing_rounds.get(code, 0) + 1
+            self._missing_rounds[code] = rounds
+            if rounds == STALE_DEVICE_ROUNDS:
+                ir.async_create_issue(
+                    self.hass,
+                    DOMAIN,
+                    f"stale_device_{code}",
+                    is_fixable=False,
+                    severity=ir.IssueSeverity.WARNING,
+                    translation_key="stale_device",
+                    translation_placeholders={"code": code},
+                )
+
+        for code in list(self._missing_rounds):
+            if code in live or code not in registered:
+                # 设备回来了，或注册项已被用户删掉 —— 提示没意义了
+                ir.async_delete_issue(self.hass, DOMAIN, f"stale_device_{code}")
+                self._missing_rounds.pop(code, None)
 
     def _sync_push_codes(self, data: dict[str, dict[str, Any]]) -> None:
         """设备增减后同步推送订阅，别让新设备一直靠轮询、旧设备空订阅。"""

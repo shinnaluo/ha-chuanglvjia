@@ -17,6 +17,15 @@
           "open_id": "WeChat openId",
           "phone": "Bound phone number"
         }
+      },
+      "reconfigure": {
+        "title": "Account details",
+        "description": "Change the account this integration uses. The token is re-obtained and the integration reloads; entities and their IDs stay as they are.",
+        "data": {
+          "open_id": "WeChat openId",
+          "phone": "Bound phone number",
+          "bind_name": "Binding display name (optional)"
+        }
       }
     },
     "error": {
@@ -26,7 +35,8 @@
     },
     "abort": {
       "already_configured": "This openId is already configured",
-      "no_devices": "No formaldehyde removers found on this account"
+      "no_devices": "No formaldehyde removers found on this account",
+      "reconfigure_successful": "Account details updated"
     }
   },
   "options": {
@@ -36,9 +46,85 @@
         "data": {
           "scan_interval": "Device polling interval (seconds)",
           "push_enabled": "Real-time push (formaldehyde over WebSocket, ~3 s; polling stays on as fallback)",
-          "bemfa_compat": "Fake HCHO as PM2.5 device class (bemfa-compatible without patching; shows as PM2.5). Off = custom hcho class."
+          "bemfa_compat": "Add a PM2.5-compatible copy of the formaldehyde sensor (Bemfa only recognises PM2.5; the original sensor keeps its true reading)"
         }
       }
+    }
+  },
+  "entity": {
+    "fan": {
+      "purifier": {
+        "name": "Air purifier"
+      }
+    },
+    "climate": {
+      "climate": {
+        "name": "Air purifier (climate)"
+      }
+    },
+    "switch": {
+      "power": {
+        "name": "Power"
+      },
+      "child_lock": {
+        "name": "Child lock"
+      },
+      "sleep": {
+        "name": "Sleep mode"
+      },
+      "baby": {
+        "name": "Baby mode"
+      }
+    },
+    "select": {
+      "mode": {
+        "name": "Work mode"
+      },
+      "place": {
+        "name": "Device location"
+      }
+    },
+    "number": {
+      "gear": {
+        "name": "Strong mode level"
+      }
+    },
+    "sensor": {
+      "status": {
+        "name": "Running status"
+      },
+      "device_info": {
+        "name": "Device information"
+      },
+      "hcho": {
+        "name": "Formaldehyde"
+      },
+      "hcho_compat": {
+        "name": "Formaldehyde (PM2.5 compatible)"
+      },
+      "pm25": {
+        "name": "PM2.5"
+      },
+      "tvoc": {
+        "name": "TVOC"
+      },
+      "co2": {
+        "name": "CO₂"
+      }
+    },
+    "binary_sensor": {
+      "exceed": {
+        "name": "Formaldehyde exceeded"
+      },
+      "online": {
+        "name": "Online"
+      }
+    }
+  },
+  "issues": {
+    "stale_device": {
+      "title": "Device {code} is no longer in the account",
+      "description": "The cloud device list has not contained {code} for several refreshes, but its entities are still registered.\n\nIf you removed the device from the Chuanglvjia app, delete it in Home Assistant (Settings > Devices & services > Chuanglvjia > the device > Delete). If it is still in the app, check that the account configured here can see it; this notice disappears on its own once the device reappears."
     }
   }
 }

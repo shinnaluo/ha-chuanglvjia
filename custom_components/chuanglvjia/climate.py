@@ -64,16 +64,21 @@ async def async_setup_entry(
 class ChuanglvjiaClimate(ChuanglvjiaDeviceEntity, ClimateEntity):
     """设备的四种工作模式：智能 / 强效 / 母婴 / 睡眠。
 
+    这是**兼容实体**，不是主实体：HA 里空气净化器归 fan（见 fan.py），
+    climate 是给空调/热泵的。保留它只是因为巴法云的空调协议（005）
+    是唯一能把「模式」送进米家的一条路，且小爱有现成的空调语料。
+
+    新装用户默认不启用（老用户注册项里的启用状态不受影响）：
+    免得一个净化器在设备页同时冒出「空气净化」和「温控器」两张卡。
+
     HA 的 hvac_mode 只能用枚举值，前端文案是官方翻译（自动、仅送风），改不成中文；
     所以模式拆成两类：智能、强效放 hvac_mode（自动、仅送风），
     母婴、睡眠放 preset（预设名可以随便写，能原样显示「母婴」「睡眠」）。
     档位只在强效下有意义，走 fan_mode（1–4 档）。
-
-    与现有的 switch / select / fan 是**同一份云端状态的不同入口**，
-    不存在独立状态：读的都是设备上报值，写的都是同一组报文。
     """
 
-    _attr_name = "空气净化"
+    _attr_translation_key = "climate"
+    _attr_entity_registry_enabled_default = False
     entity_key = "climate"
 
     # HA 2026 起，climate 写状态时会无条件读取 min_temp/max_temp，而这两个默认值
@@ -164,8 +169,9 @@ class ChuanglvjiaClimate(ChuanglvjiaDeviceEntity, ClimateEntity):
             await self.async_send_command(action="关机", **POWER_OFF_PAYLOAD)
             return
         if hvac_mode == HVACMode.FAN_ONLY:
-            # 强效需要档位：沿用当前档位，没在强效时默认 2 档（30 分钟）
-            await self.async_apply_strong_gear(self.gear or 2)
+            # 强效需要档位：沿用当前档位；不在强效时按最高档（与风扇实体一致，
+            # 「说强效就是要最大风」，两个入口不能一个给 2 档一个给 4 档）
+            await self.async_apply_strong_gear(self.gear or max(STRONG_GEAR_MINUTES))
             return
 
         mode_id = _HVAC_TO_MODE.get(hvac_mode)
@@ -204,7 +210,11 @@ class ChuanglvjiaClimate(ChuanglvjiaDeviceEntity, ClimateEntity):
             return
 
         if preset_mode == PRESET_SLEEP:
-            await self.async_send_command(action="设置睡眠模式", sleepMode=1)
+            payload: dict[str, int] = {"sleepMode": 1}
+            if as_bool(self._device_status.get("openStatus")) is not True:
+                # 关机时只写 sleepMode 不会开机，预设会立刻读回「无」
+                payload["openStatus"] = 1
+            await self.async_send_command(action="设置睡眠模式", **payload)
             return
 
         # 选「无」：把睡眠关掉；若停在母婴，退回智能（强效保持不动，档位还有意义）
